@@ -1,0 +1,39 @@
+{% extends "layout.html" %}
+{% set active_path = "/login" %}
+{% set auth_session = none %}
+{% block page_title %}Login{% endblock %}
+{% block content %}
+<section class="panel-grid narrow-left auth-layout">
+  <article class="panel solo">
+    <p class="eyebrow">Acesso seguro</p>
+    <h1>Entrar no sistema</h1>
+    <p class="lead">
+      Sessão protegida, cache desabilitado e trilha de auditoria ativa para acessos e operações.
+    </p>
+    <form method="post" action="/login" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>
+        <span>Usuário</span>
+        <input type="text" name="username" value="{{ username }}" placeholder="Seu usuário" autocomplete="username">
+      </label>
+      <label>
+        <span>Senha</span>
+        <input type="password" name="password" value="" placeholder="Sua senha" autocomplete="current-password">
+      </label>
+      <div class="actions">
+        <button type="submit">Entrar</button>
+      </div>
+    </form>
+  </article>
+  <article class="panel accent auth-note">
+    <p class="eyebrow">Ambiente interno</p>
+    <h2>Camadas ativas</h2>
+    <div class="keyline-list">
+      <div><strong>Controle de acesso</strong><span>RBAC com perfis de recepção, auditoria e administração.</span></div>
+      <div><strong>Proteção de sessão</strong><span>Cookie restrito, sessão única por usuário e expiração reduzida.</span></div>
+      <div><strong>Monitoramento</strong><span>Eventos auditáveis com hash encadeado e sem gravar PII em logs operacionais.</span></div>
+      <div><strong>Reautenticação</strong><span>Ações sensíveis continuam pedindo nova confirmação de senha e motivo de acesso.</span></div>
+    </div>
+  </article>
+</section>
+{% endblock %}

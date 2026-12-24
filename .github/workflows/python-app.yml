@@ -1,0 +1,116 @@
+# Verifica o código com PostgreSQL e testa a imagem via Docker Compose.
+name: Presença Clínica
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: presenca_clinica_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Audit dependencies
+        # Na execução deste workflow, aponta CVEs conhecidas nas dependências.
+        #
+        # Os dois arquivos são auditados porque descrevem conjuntos diferentes:
+        # requirements.txt tem as faixas (o que o dev instala) e requirements.lock
+        # tem os pinos exatos que o Dockerfile instala — ou seja, o que de fato vai
+        # para a imagem entregue. Auditar só as faixas deixaria passar um lock
+        # desatualizado com versão vulnerável.
+        run: |
+          python -m pip_audit -r requirements.txt
+          python -m pip_audit -r requirements.lock
+
+      - name: Lint with flake8
+        run: |
+          # Erros fatais (sintaxe, nomes indefinidos) — sempre bloqueiam.
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          # Estilo + complexidade — bloqueante; exceções conhecidas em .flake8.
+          flake8 . --count --max-complexity=10 --max-line-length=127 --statistics
+
+      - name: Type-check with pyright
+        # O sistema roda em Windows (DPAPI) e em Linux/Docker (envelope de
+        # software), e o pyright resolve `os.name`/`sys.platform` estaticamente:
+        # cada plataforma analisa um ramo diferente de `data_protection.py` e
+        # ignora o outro. Checar as duas evita que um erro de tipo fique
+        # invisível no runner Ubuntu só porque o código é do caminho Windows.
+        run: |
+          python -m pyright --pythonplatform Linux app
+          python -m pyright --pythonplatform Windows app
+
+      - name: Byte-compile sources
+        run: |
+          python -m compileall app tests scripts -q
+
+      - name: Test with pytest
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          APP_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/presenca_clinica_test
+        run: |
+          python --version
+          pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compose up with generated CI env
+        run: |
+          # .env mínimo e descartável só para o smoke test — nada disso é segredo real.
+          {
+            echo "APP_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+            echo "PRESENCA_DATABASE_URL=postgresql://presenca:ci-password@db:5432/presenca_clinica"
+            echo "POSTGRES_USER=presenca"
+            echo "POSTGRES_PASSWORD=ci-password"
+            echo "POSTGRES_DB=presenca_clinica"
+          } > .env
+          docker compose up -d --build
+
+      - name: Smoke test (readiness + liveness)
+        run: |
+          # /readyz só responde 200 quando o schema foi criado e o Postgres responde.
+          timeout 120 bash -c 'until curl -fsS http://127.0.0.1:8000/readyz; do sleep 3; done'
+          curl -fsS http://127.0.0.1:8000/health
+
+      - name: Show app logs on failure
+        if: failure()
+        run: |
+          docker compose logs --tail=100
+
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose down -v

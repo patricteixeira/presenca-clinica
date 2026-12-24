@@ -1,0 +1,110 @@
+{% extends "layout.html" %}
+{% from "_macros.html" import page_header, page_stat, text_input, pagination, role_options %}
+{% block page_title %}Usuários{% endblock %}
+{% block content %}
+            {{ page_header(
+                "Administração",
+                "Usuários e perfis",
+                "Gerencie acessos internos, papéis de operação e estado das contas do sistema.",
+                aside=page_stat("Usuários", total|string) ~ page_stat("Perfis", role_choices|length|string),
+            ) }}
+            <section class="panel-grid narrow-left">
+              <article class="panel">
+                <p class="eyebrow">Administração</p>
+                <h1>Criar usuário</h1>
+                <p class="lead">Cadastre contas para recepção, auditoria ou administração com senha inicial forte.</p>
+                <form method="post" action="/users" class="stack">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  {{ text_input("Usuário", "username", form_values.username, "Ex.: recepcao.turno1", autocomplete="username") }}
+                  <label>
+                    <span>Papel</span>
+                    <select name="role">{{ role_options(form_values.role, role_choices) }}</select>
+                  </label>
+                  <label>
+                    <span>Unidade de atendimento (opcional)</span>
+                    <small>Sem unidade, recepção e auditoria veem somente pacientes sem unidade.</small>
+                    <select name="unit_id">
+                      <option value="">Sem unidade</option>
+                      {% for unit in units %}<option value="{{ unit.id }}"{% if unit.id|string == form_values.unit_id %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}
+                    </select>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" name="is_active"{% if form_values.is_active == "on" %} checked{% endif %}>
+                    <span>Usuário ativo</span>
+                  </label>
+                  <label>
+                    <span>Senha inicial</span>
+                    <input type="password" name="password" value="" placeholder="Senha forte">
+                  </label>
+                  <div class="actions">
+                    <button type="submit">Criar usuário</button>
+                  </div>
+                </form>
+              </article>
+              <article class="panel">
+                <div class="header-row">
+                  <div>
+                    <p class="eyebrow">RBAC</p>
+                    <h2>Usuários e perfis</h2>
+                    <p class="lead">Edite papel, status e senha sem sair da listagem.</p>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Usuário</th>
+                        <th>Papel</th>
+                        <th>Status</th>
+                        <th>Unidade</th>
+                        <th>Atualizado</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                    {% for user in users %}
+                      <tr>
+                        <td>{{ user.id }}</td>
+                        <td>{{ user.username }}</td>
+                        <td>{{ user.role_label }}</td>
+                        <td>{{ "Ativo" if user.is_active else "Inativo" }}</td>
+                        <td>{{ user.unit_label }}</td>
+                        <td>{{ user.updated_label }}</td>
+                        <td>
+                          <form method="post" action="/users/update" class="inline-edit">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="user_id" value="{{ user.id }}">
+                            <select name="role">{{ role_options(user.role, role_choices) }}</select>
+                            <select name="unit_id" title="Unidade">
+                              <option value="">Sem unidade</option>
+                              {% for unit in units %}<option value="{{ unit.id }}"{% if user.unit_id == unit.id %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}
+                            </select>
+                            <label class="checkbox-inline">
+                              <input type="checkbox" name="is_active"{% if user.is_active %} checked{% endif %}>
+                              <span>Ativo</span>
+                            </label>
+                            <input type="password" name="new_password" value="" placeholder="Nova senha opcional" autocomplete="new-password">
+                            <button type="submit">Salvar</button>
+                          </form>
+                          {# A CSP (script-src 'self') bloqueia handlers inline; a confirmação
+                             vem de confirm-action.js via o atributo data-confirm. #}
+                          <form method="post" action="/users/reset-mfa" class="inline-edit"
+                                data-confirm="Zerar o segundo fator (MFA) deste usuário? Ele fará novo cadastro no próximo login.">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="user_id" value="{{ user.id }}">
+                            <button type="submit" class="ghost" title="Recuperação: zera o MFA e força novo cadastro">Resetar MFA</button>
+                          </form>
+                        </td>
+                      </tr>
+                    {% else %}
+                      <tr><td colspan="7" class="empty">Nenhum usuário cadastrado.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+                {{ pagination(pagination_ctx) }}
+              </article>
+            </section>
+        <script src="{{ CONFIRM_ACTION_SCRIPT_ROUTE }}" defer></script>
+{% endblock %}

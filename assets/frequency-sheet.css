@@ -1,0 +1,253 @@
+:root {
+  color: #111;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.frequency-sheet-screen {
+  margin: 0;
+  background: #eef3f7;
+  color: #111;
+}
+
+.print-toolbar {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  padding: 12px;
+}
+
+.print-toolbar a,
+.print-toolbar button {
+  border: 1px solid #9ba8b8;
+  border-radius: 3px;
+  background: #fff;
+  color: #111;
+  cursor: pointer;
+  font: 700 12px Arial, Helvetica, sans-serif;
+  padding: 7px 11px;
+  text-decoration: none;
+}
+
+.frequency-sheet-page {
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto 24px;
+  padding: 8mm;
+  background: #fff;
+}
+
+.cfi-header,
+.cfi-table,
+.cfi-authorization,
+.cfi-procedures {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.cfi-header td {
+  border: 1px solid #444;
+  height: 16mm;
+  vertical-align: middle;
+}
+
+.cfi-brand-cell {
+  width: 64mm;
+  padding: 3mm 4mm;
+}
+
+.cfi-brand {
+  align-items: center;
+  display: flex;
+  gap: 3mm;
+}
+
+.cfi-brand img {
+  display: block;
+  height: 14mm;
+  width: 14mm;
+}
+
+.cfi-brand strong {
+  display: block;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.cfi-brand span {
+  display: block;
+  font-size: 9px;
+  margin-top: 1mm;
+  line-height: 1.15;
+}
+
+.cfi-title-cell {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .01em;
+  padding-left: 3mm;
+  text-transform: uppercase;
+}
+
+.cfi-table th,
+.cfi-table td {
+  border: 1px solid #555;
+  padding: 1.1mm 1.5mm;
+  vertical-align: top;
+}
+
+.cfi-patient-data thead th {
+  font-size: 10px;
+  font-weight: 700;
+  padding: .8mm 1.5mm;
+  text-align: left;
+}
+
+.cfi-patient-data th {
+  width: 24mm;
+  font-weight: 700;
+  text-align: left;
+}
+
+.cfi-patient-data td {
+  width: 62mm;
+  min-height: 4.8mm;
+}
+
+.cfi-section {
+  margin-top: 3mm;
+}
+
+.cfi-section h2 {
+  font-size: 11px;
+  margin: 0 0 2mm;
+}
+
+.cfi-unit {
+  overflow-wrap: anywhere;
+}
+
+.cfi-identification th {
+  width: 28mm;
+  font-weight: 400;
+  text-align: left;
+}
+
+.cfi-identification td {
+  height: 5.6mm;
+}
+
+.cfi-authorization {
+  margin-top: 2mm;
+}
+
+.cfi-authorization td {
+  border: 0;
+  padding: 1mm 1.5mm;
+}
+
+.auth-prefix {
+  width: 10mm;
+}
+
+.auth-name {
+  width: 68mm;
+  font-weight: 700;
+}
+
+.cfi-procedures {
+  margin-top: 2mm;
+}
+
+.cfi-procedures td {
+  border: 0;
+  padding: .8mm 1.5mm;
+}
+
+.procedure-label {
+  width: 42mm;
+}
+
+.cfi-note {
+  margin: 5mm 0 3mm;
+}
+
+.cfi-attendance th {
+  font-size: 9px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.cfi-attendance td {
+  min-height: 5.8mm;
+}
+
+.cfi-attendance th:nth-child(1),
+.cfi-attendance td:nth-child(1) {
+  width: 8mm;
+}
+
+.cfi-attendance th:nth-child(2),
+.cfi-attendance td:nth-child(2) {
+  width: 18mm;
+}
+
+.cfi-attendance th:nth-child(3),
+.cfi-attendance td:nth-child(3),
+.cfi-attendance th:nth-child(5),
+.cfi-attendance td:nth-child(5) {
+  width: 14mm;
+}
+
+.signature-cell {
+  width: 28mm;
+  overflow-wrap: anywhere;
+}
+
+.center {
+  text-align: center;
+}
+
+.cfi-footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 32mm;
+  text-align: center;
+}
+
+.cfi-footer div {
+  border-top: 1px solid #555;
+  min-height: 7mm;
+  padding-top: 1mm;
+  text-align: left;
+}
+
+@page {
+  margin: 8mm;
+  size: A4;
+}
+
+@media print {
+  .frequency-sheet-screen {
+    background: #fff;
+  }
+
+  .print-toolbar {
+    display: none;
+  }
+
+  .frequency-sheet-page {
+    margin: 0;
+    min-height: auto;
+    padding: 0;
+    width: auto;
+  }
+
+  .cfi-attendance tr {
+    break-inside: avoid;
+  }
+}

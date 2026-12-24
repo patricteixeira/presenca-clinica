@@ -1,0 +1,24 @@
+[flake8]
+max-line-length = 127
+max-complexity = 10
+exclude =
+    tmp,
+    venv,
+    .git,
+    __pycache__,
+    *.egg-info
+# E203 — whitespace before ':' in slice notation; conflicts with black's style.
+extend-ignore = E203
+per-file-ignores =
+    # web_view_styles.py carrega o CSS da aplicação como string Python; as linhas
+    # longas são as próprias regras de CSS. E117/E125 acompanham o padrão de
+    # indentação de continuação usado no arquivo.
+    app/web_view_*.py:E501,E117,E125
+    # E501 in service/data files: occasional long SQL or comment lines.
+    app/database.py:E501
+    app/services/audit_repository.py:E501
+    app/services/patient_repository.py:E501
+    # Test files import helpers that may not be called directly on every run.
+    tests/*.py:E501
+    # Scripts manipulate sys.path before importing app modules — E402 is intentional.
+    scripts/*.py:E402

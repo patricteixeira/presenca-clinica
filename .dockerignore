@@ -1,0 +1,69 @@
+# =============================================================================
+# Arquivos que NÃO devem entrar na imagem Docker (contexto de build).
+# Reduz tamanho da imagem e evita vazar dados/segredos locais.
+# =============================================================================
+
+# Controle de versão e metadados
+.git/
+.gitignore
+.gitattributes
+
+# Segredos e configuração local (o container recebe via env_file)
+.env
+.env.*
+!.env.example
+data/
+exports/
+backups/
+*.key
+*.pem
+*.pfx
+*.brec
+*.dump
+*.sql
+*.bak
+*.db-*
+dist/
+tests_runtime/
+.tmp-tests/
+
+# Bancos locais e artefatos de teste
+*.db
+*.sqlite
+*.sqlite3
+tests/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.tox/
+
+# Caches do Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.pyright/
+.ruff_cache/
+
+# Ambientes virtuais
+.venv/
+venv/
+env/
+
+# Diretórios temporários e de IDE
+tmp/
+.idea/
+.vscode/
+# Configuração e worktrees do Claude Code (o worktree é um checkout inteiro;
+# não pode entrar na imagem via COPY . .)
+.claude/
+
+# Documentação de processo desnecessária na imagem
+docs/
+*.md
+!DEPLOY.md
+
+# Artefatos de deploy que não precisam ir para dentro da imagem
+docker-compose.yml
+.dockerignore

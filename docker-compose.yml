@@ -1,0 +1,94 @@
+# =============================================================================
+# Presença Clínica — orquestração de containers (PostgreSQL + aplicação)
+# =============================================================================
+# Uso:
+#   1. cp .env.example .env  e ajuste os valores (ver DEPLOY.md).
+#   2. Garanta que PRESENCA_DATABASE_URL aponte para o serviço 'db' deste compose, ex.:
+#        PRESENCA_DATABASE_URL=postgresql://presenca:SENHA@db:5432/presenca_clinica
+#      (o host é 'db', o nome do serviço — NÃO localhost — pela rede interna).
+#   3. Defina as variáveis POSTGRES_* abaixo coerentes com esse DSN.
+#   4. docker compose up -d --build
+#
+# Sessões e lockout persistem no PostgreSQL; o rate limiter é em memória (ver DEPLOY.md).
+# Rode UMA instância da aplicação; não escale 'app' horizontalmente sem store
+# externo de sessão/limite.
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # Banco de dados PostgreSQL
+  # ---------------------------------------------------------------------------
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      # Devem casar com o PRESENCA_DATABASE_URL definido no .env da aplicação.
+      POSTGRES_USER: ${POSTGRES_USER:-presenca}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: ${POSTGRES_DB:-presenca_clinica}
+    volumes:
+      # Volume nomeado: persiste os dados do Postgres fora do ciclo do container.
+      - presenca_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # pg_isready confirma que o banco aceita conexões antes do app subir.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-presenca} -d ${POSTGRES_DB:-presenca_clinica}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - presenca_net
+    # Por padrão NÃO expomos a porta do Postgres ao host (acesso só pela rede
+    # interna do compose). Para depuração local, descomente abaixo — NUNCA em
+    # produção sem firewall:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+
+  # ---------------------------------------------------------------------------
+  # Aplicação Presença Clínica (Flask + Waitress)
+  # ---------------------------------------------------------------------------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Carrega todas as variáveis do .env (fonte de verdade: .env.example).
+    env_file:
+      - .env
+    environment:
+      # Reforça os defaults seguros do container, independentemente do .env:
+      # Waitress escuta em todas as interfaces dentro do container.
+      APP_HOST: 0.0.0.0
+      # Criptografia em repouso LIGADA via envelope de software AES-256-GCM
+      # (Linux não tem DPAPI; exige APP_SECRET_KEY forte no .env).
+      APP_ENCRYPT_DATA_AT_REST: "true"
+      APP_ENCRYPTION_BACKEND: software
+      # Fuso horário exibido em telas e comprovantes (timestamps internos são UTC).
+      TZ: ${TZ:-America/Sao_Paulo}
+    ports:
+      # Publica a aplicação no host. Em produção, mantenha atrás de um proxy
+      # reverso com TLS (nginx/traefik) — ver DEPLOY.md.
+      - "${APP_PUBLISH_HOST:-127.0.0.1}:${APP_PUBLISH_PORT:-8000}:8000"
+    volumes:
+      # Persistência fora da imagem:
+      #  - exports/ : comprovantes de atendimento cifrados (.brec).
+      #  - data/    : chave do envelope de software (app_secret.key) quando
+      #               APP_SECRET_KEY não é informada via ambiente. Recomenda-se
+      #               sempre definir APP_SECRET_KEY no .env e tratar este volume
+      #               como dado a ser respaldado em cofre separado do dump do DB.
+      - presenca_exports:/app/exports
+      - presenca_data:/app/data
+    networks:
+      - presenca_net
+
+networks:
+  presenca_net:
+    driver: bridge
+
+volumes:
+  presenca_pgdata:
+  presenca_exports:
+  presenca_data:

@@ -1,0 +1,56 @@
+{% extends "layout.html" %}
+{% set active_path = "" %}
+{% set auth_session = none %}
+{% block page_title %}Cadastro do segundo fator{% endblock %}
+{% block content %}
+<section class="panel-grid narrow-left auth-layout">
+  <article class="panel solo">
+    <p class="eyebrow">Segundo fator obrigatório</p>
+    <h1>Configure o autenticador</h1>
+    <p class="lead">
+      Escaneie o QR abaixo no seu app autenticador (TOTP) e confirme com o código gerado.
+      Guarde os códigos de backup: eles aparecem uma única vez.
+    </p>
+    {% if error_message %}
+    <p class="error-banner" role="alert">{{ error_message }}</p>
+    {% endif %}
+    <div class="mfa-qr">{{ qr_svg|safe }}</div>
+    <p class="lead">Segredo manual: <code>{{ secret }}</code></p>
+    <details class="mfa-backup">
+      <summary>Códigos de backup (uso único)</summary>
+      <ul class="mfa-backup-list">
+        {% for code in backup_codes %}
+        <li><code>{{ code }}</code></li>
+        {% endfor %}
+      </ul>
+    </details>
+    <form method="post" action="/mfa/setup" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="secret" value="{{ secret }}">
+      <input type="hidden" name="backup_codes" value="{{ backup_codes_field }}">
+      <label>
+        <span>Código do autenticador</span>
+        <input type="text" name="code" value="" placeholder="000000" inputmode="numeric" autocomplete="one-time-code">
+      </label>
+      <div class="actions">
+        <button type="submit">Confirmar e ativar</button>
+      </div>
+    </form>
+    {# Saída explícita: sem ela, quem errou de conta ficaria preso no segundo
+       fator até o idle timeout (computador compartilhado de recepção). #}
+    <form method="post" action="/logout" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="ghost">Sair e trocar de usuário</button>
+    </form>
+  </article>
+  <article class="panel accent auth-note">
+    <p class="eyebrow">Acesso protegido</p>
+    <h2>Por que o segundo fator</h2>
+    <div class="keyline-list">
+      <div><strong>Posse</strong><span>Além da senha, é preciso provar a posse do app autenticador.</span></div>
+      <div><strong>Backup</strong><span>Os códigos de backup permitem entrar caso você perca o aparelho.</span></div>
+      <div><strong>Sigilo</strong><span>O segredo TOTP é cifrado em repouso e os códigos ficam apenas como hash.</span></div>
+    </div>
+  </article>
+</section>
+{% endblock %}

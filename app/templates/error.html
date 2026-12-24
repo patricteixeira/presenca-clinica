@@ -1,0 +1,12 @@
+{% extends "layout.html" %}
+{% block page_title %}Erro{% endblock %}
+{% block content %}
+            <section class="panel solo">
+              <p class="eyebrow">Erro</p>
+              <h1>{{ status }}</h1>
+              <p class="lead">{{ message }}</p>
+              <div class="actions">
+                <a class="ghost" href="/">Voltar ao painel</a>
+              </div>
+            </section>
+{% endblock %}

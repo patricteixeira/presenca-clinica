@@ -1,0 +1,66 @@
+{% extends "layout.html" %}
+{% from "_macros.html" import page_header, page_stat, pagination %}
+{% block page_title %}Pacientes{% endblock %}
+{% block content %}
+        {{ page_header(
+            "Consulta",
+            "Pacientes",
+            "Consulte e navegue pelos pacientes já cadastrados no sistema.",
+            aside=page_stat("Total encontrado", total|string) ~ page_stat("Página atual", page|string),
+        ) }}
+        <section class="stack">
+          <article class="panel">
+            <div class="header-row">
+              <div>
+                <p class="eyebrow">Consulta</p>
+                <h2>Pacientes cadastrados</h2>
+                <p class="lead">Busca por CPF, prontuário/laudo completo ou nome.</p>
+              </div>
+              <form method="post" action="/patients/search" class="search-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="text" name="q" value="{{ search }}" placeholder="CPF, laudo ou nome" autocomplete="off">
+                <button type="submit">Buscar</button>
+                {% if can_patients_edit %}<a class="ghost" href="/patients/new">Cadastrar paciente</a>{% endif %}
+              </form>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Paciente</th>
+                    <th>CPF/documento</th>
+                    <th>Prontuário/laudo</th>
+                    <th>Contato</th>
+                    <th>Procedimentos</th>
+                    <th>Foto</th>
+                    <th>Biometria</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                {% for patient in patients %}
+                  <tr>
+                    <td>{{ patient.id }}</td>
+                    <td>
+                      <strong><a href="/patients/{{ patient.id }}/history">{{ patient.full_name }}</a></strong><br>
+                      <span class="muted">{{ patient.birth_label or "Data não informada" }}</span>
+                    </td>
+                    <td>{{ patient.document_masked }}</td>
+                    <td>{{ patient.medical_masked }}</td>
+                    <td>{{ patient.phone_masked }}</td>
+                    <td>{% if patient.procedures %}{% for proc in patient.procedures %}<strong>{{ proc.code }}</strong> {{ proc.name }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<span class="muted">Não informado</span>{% endif %}</td>
+                    <td>{{ "Sim" if patient.has_photo else "Pendente" }}</td>
+                    <td>{{ "Ativa" if patient.has_biometrics else "Pendente" }}</td>
+                    <td>{% if can_patients_edit %}<a href="/patients/new?edit={{ patient.id }}">Editar cadastro</a><br>{% else %}<span class="muted">somente leitura</span><br>{% endif %}<a href="/patients/{{ patient.id }}/frequency-sheet">Imprimir ficha</a></td>
+                  </tr>
+                {% else %}
+                  <tr><td colspan="9" class="empty">Nenhum paciente encontrado.</td></tr>
+                {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {{ pagination(pagination_ctx) }}
+          </article>
+        </section>
+{% endblock %}

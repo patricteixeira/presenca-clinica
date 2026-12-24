@@ -1,0 +1,10 @@
+# Preserve os avisos originais das dependências e os fins de linha dos scripts Linux.
+* text=auto
+.editorconfig text eol=lf
+docs/terceiros/licencas/** -text -whitespace
+*.pdf binary
+*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+docker-compose.yml text eol=lf
+.env.example text eol=lf

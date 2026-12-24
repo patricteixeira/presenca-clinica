@@ -1,0 +1,128 @@
+{% extends "layout.html" %}
+{% from "_macros.html" import page_header, page_stat, text_input, textarea %}
+{% block page_title %}Cadastrar paciente{% endblock %}
+{% block content %}
+        {{ page_header(
+            "Cadastro",
+            "Cadastrar paciente",
+            "Cadastre um novo paciente e mantenha identificação, contato, foto, biometria e procedimentos.",
+            aside=page_stat("Modo", mode_label),
+        ) }}
+        <section class="stack">
+        {% if panel_state == "edit" %}
+          <article class="panel">
+            <p class="eyebrow">Ficha cadastral</p>
+            <h1>{{ "Editar paciente" if is_editing else "Novo paciente" }}</h1>
+            <p class="lead">Preencha os dados essenciais e atualize a biometria apenas quando necessário.</p>
+            <form method="post" action="/patients/new" class="stack">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="patient_id" value="{{ form_values.patient_id }}">
+              {{ text_input("Nome completo", "full_name", form_values.full_name, "Nome do paciente") }}
+              {{ text_input("CPF / documento", "document_id", form_values.document_id, "Ex.: 123.456.789-00") }}
+              {{ text_input("Prontuário", "medical_record", form_values.medical_record, "Ex.: PRONT-001") }}
+              {{ text_input("Atendimento", "attendance", form_values.attendance, "Ex.: ATD-001") }}
+              {{ text_input("Data e Hora", "appointment_datetime", form_values.appointment_datetime, "Ex.: 14/05/2026 09:30") }}
+              {{ text_input("Matrícula SAME", "same_registration", form_values.same_registration, "Ex.: SAME-001") }}
+              {{ text_input("CNS", "cns", form_values.cns, "Número CNS") }}
+              {{ text_input("Cidade", "city", form_values.city, "Nome da cidade") }}
+              {{ text_input("Bairro", "district", form_values.district, "Nome do bairro") }}
+              {{ text_input("Estado", "state", form_values.state, "Sigla da UF") }}
+              {{ text_input("Médico", "doctor", form_values.doctor, "Nome do médico") }}
+              {{ text_input("Leito", "bed", form_values.bed, "Ex.: Leito 7") }}
+              {{ text_input("Sexo", "sex", form_values.sex, "Ex.: Feminino") }}
+              {{ text_input("Estado Civil", "marital_status", form_values.marital_status, "Ex.: Solteiro") }}
+              {{ text_input("Número APAC", "apac_number", form_values.apac_number, "Ex.: APAC-001") }}
+              {{ text_input("Validade APAC", "apac_validity", form_values.apac_validity, "Ex.: 31/12/2026") }}
+              {{ text_input("Data de nascimento", "birth_date", form_values.birth_date, "Ex.: 20/04/85") }}
+              {{ text_input("Telefone", "phone", form_values.phone, "Ex.: (00) 90000-0000") }}
+              <div class="photo-capture" data-photo-widget>
+                <input type="hidden" name="photo_data" value="{{ photo_input_value }}" data-photo-input>
+                <div class="photo-frame">
+                  <img src="{{ safe_patient_photo }}" alt="Foto do paciente" data-photo-preview{% if not safe_patient_photo %} hidden{% endif %}>
+                  <video data-photo-video autoplay muted playsinline hidden></video>
+                  <canvas data-photo-canvas hidden></canvas>
+                  <span class="photo-placeholder"{% if safe_patient_photo %} hidden{% endif %}>Sem foto</span>
+                </div>
+                <div class="actions">
+                  <button type="button" class="ghost-button" data-photo-start>Ativar câmera</button>
+                  <button type="button" class="ghost-button" data-photo-capture disabled>Capturar foto</button>
+                  <button type="button" class="ghost-button" data-photo-retake disabled>Refazer</button>
+                </div>
+                <div class="field-hint" data-photo-status>Foto JPEG capturada localmente e salva com o cadastro.</div>
+              </div>
+              {{ text_input("Amostra biométrica", "biometric_sample", form_values.biometric_sample, "Amostra ou referência de captura", "No cadastro, informe uma amostra. Na edição, use uma nova captura apenas para atualizar a biometria.") }}
+              <section class="procedure-widget" data-procedure-widget>
+                <div class="procedure-head">
+                  <div>
+                    <p class="eyebrow">Procedimentos</p>
+                    <h2>Radioterapia</h2>
+                  </div>
+                </div>
+                <input type="hidden" name="procedure_codes" value="{{ procedure_codes_value }}" data-procedure-input>
+                <label>
+                  <span>Buscar procedimento</span>
+                  <input type="search" placeholder="Código ou nome" data-procedure-search>
+                </label>
+                <div class="procedure-options" data-procedure-options>{% for proc in procedure_options %}<label class="procedure-option" data-procedure-option data-search-text="{{ proc.search_text }}"><input type="checkbox" value="{{ proc.code }}" data-procedure-checkbox data-procedure-name="{{ proc.name }}"{% if proc.selected %} checked{% endif %}><span><strong>{{ proc.code }}</strong><span>{{ proc.name }}</span></span></label>{% endfor %}</div>
+                <div class="procedure-selected-list" data-procedure-selected>{% if selected_procedures %}{% for proc in selected_procedures %}<div class="procedure-chip" data-procedure-chip="{{ proc.code }}"><strong>{{ proc.code }}</strong><span>{{ proc.name }}</span><button type="button" class="ghost-button" data-procedure-remove="{{ proc.code }}">Remover</button></div>{% endfor %}{% else %}<div class="empty procedure-empty">Nenhum procedimento selecionado.</div>{% endif %}</div>
+              </section>
+              {{ textarea("Observações", "notes", form_values.notes, "Informações complementares") }}
+              {% if is_admin %}<label>
+                <span>Unidade de atendimento</span>
+                <select name="unit_id"><option value="">Sem restrição de unidade</option>{% for unit in units %}<option value="{{ unit.id }}"{% if unit.id|string == form_values.unit_id %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}</select>
+              </label>{% else %}<input type="hidden" name="unit_id" value="{{ form_values.unit_id }}">{% endif %}
+              <div class="actions">
+                <button type="submit">{{ "Atualizar paciente" if is_editing else "Salvar paciente" }}</button>
+                <a class="ghost" href="/patients/new">Novo cadastro</a>
+                <a class="ghost" href="/patients">Pacientes cadastrados</a>
+              </div>
+            </form>
+            {% if can_remove_patient %}{% if removal_unlocked %}
+                <form method="post" action="/patients/remove" class="stack danger-zone">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="patient_id" value="{{ selected_id }}">
+                  <p class="muted">
+                    Esta ação anonimiza o cadastro, remove biometria, limpa comprovantes
+                    e preserva apenas o histórico mínimo sem PII.
+                  </p>
+                  <button type="submit" class="danger-button">Remover do sistema</button>
+                </form>
+            {% else %}
+                <div class="danger-zone">
+                  <p class="muted">
+                    A remoção exige reautenticação recente e será executada por anonimização,
+                    sem apagar a trilha de auditoria.
+                  </p>
+                  <a class="ghost danger-link" href="/reauth?scope=patients%3Aremove&next=%2Fpatients%2Fnew%3Fedit%3D{{ selected_id }}">
+                    Liberar remoção
+                  </a>
+                </div>
+            {% endif %}{% endif %}
+          </article>
+        {% elif panel_state == "removed" %}
+          <article class="panel">
+            <p class="eyebrow">Ficha cadastral</p>
+            <h1>Paciente removido do fluxo operacional</h1>
+            <p class="lead">
+              Este cadastro foi anonimizado. O histórico mínimo foi preservado sem PII
+              para fins de integridade operacional e auditoria.
+            </p>
+            <div class="actions">
+              <a class="ghost" href="/patients">Voltar para pacientes</a>
+              <a class="ghost" href="/records">Ver histórico geral</a>
+            </div>
+          </article>
+        {% else %}
+          <article class="panel">
+            <p class="eyebrow">Perfil</p>
+            <h1>Consulta de pacientes</h1>
+            <p class="lead">
+              Este perfil possui acesso somente leitura aos cadastros. Alterações
+              e nova matrícula biométrica ficam restritas a administradores e recepção.
+            </p>
+          </article>
+        {% endif %}
+        </section>
+        <script src="{{ PATIENT_PHOTO_SCRIPT_ROUTE }}" defer></script>
+        <script src="{{ PATIENT_PROCEDURES_SCRIPT_ROUTE }}" defer></script>
+{% endblock %}

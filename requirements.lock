@@ -1,0 +1,31 @@
+# Lock de dependências de RUNTIME — versões conferidas em 2026-09-08 em
+# venv limpo (Python 3.13.5/Windows), com requirements.txt e demais pinos preservados.
+# Atualização desta data: cryptography 49.0.0 -> 50.0.1.
+#
+# Uso: builds reproduzíveis (o Dockerfile instala a partir deste arquivo).
+# As faixas "amigáveis" continuam em requirements.txt para desenvolvimento;
+# ao atualizar uma dependência, atualize a faixa lá, regenere este lock em um
+# venv limpo (pip install -r requirements.txt && pip freeze) e rode a suíte.
+#
+# Nota de plataforma: o lock foi gerado no Windows; "colorama" é dependência do
+# click apenas no Windows, mas instala sem efeito colateral em Linux — mantida
+# para o arquivo servir às duas plataformas.
+blinker==1.9.0
+cffi==2.1.0
+click==8.4.2
+colorama==0.4.6
+cryptography==50.0.1
+Flask==3.1.3
+itsdangerous==2.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.3
+psycopg==3.3.4
+psycopg-binary==3.3.4
+psycopg-pool==3.3.1
+pycparser==3.0
+PyOTP==2.10.0
+qrcode==8.2
+typing_extensions==4.16.0
+tzdata==2026.3
+waitress==3.0.2
+Werkzeug==3.1.8

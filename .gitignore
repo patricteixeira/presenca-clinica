@@ -1,0 +1,37 @@
+__pycache__/
+*.py[cod]
+*.db
+*.log
+exports/
+data/
+backups/
+.tmp-tests/
+tests_runtime/
+.claude/
+
+# Segredos e configuração local — nunca versionar.
+# `.env.example` (versionado) documenta as variáveis; `.env*` reais ficam de fora.
+.env
+.env.*
+!.env.example
+.coverage
+htmlcov/
+coverage.xml
+tmp/
+
+# Arquivos de execução, configuração pessoal e documentação gerada.
+dist/
+*.key
+*.pem
+*.pfx
+*.brec
+*.sql
+*.dump
+*.sqlite*
+*.db-*
+*.bak
+.venv/
+venv/
+.pytest_cache/
+docs/manutencao/manual-de-manutencao.pdf
+docs/manutencao/manual-de-manutencao.html

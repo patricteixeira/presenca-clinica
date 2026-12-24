@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% from "_macros.html" import page_header, page_stat, text_input, textarea %}
+{% block page_title %}Presença{% endblock %}
+{% block content %}
+        {{ page_header(
+            "Atendimento",
+            "Registro de presença",
+            "Confirme o atendimento com biometria e gere o comprovante sem sair da tela.",
+            aside=page_stat("Pacientes aptos", patient_options|length|string) ~ page_stat("Último comprovante", receipt_id_label),
+        ) }}
+        <section class="panel-grid narrow-left">
+          <article class="panel">
+            <p class="eyebrow">Triagem</p>
+            <h1>Registrar presença</h1>
+            <p class="lead">Fluxo preparado para integrar o leitor real depois, sem complicar a operação atual.</p>
+            <form method="post" action="/attendance" class="stack">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <label>
+                <span>Paciente</span>
+                {# Documento e prontuário chegam MASCARADOS da rota (LGPD): o HTML
+                   desta página nunca carrega o CPF completo de todos os pacientes. #}
+                <select name="patient_id">{% for option in patient_options %}<option value="{{ option.id }}"{% if selected_patient_id == option.id|string %} selected{% endif %}>{{ option.label }}</option>{% else %}<option value="">Nenhum paciente com biometria ativa</option>{% endfor %}</select>
+              </label>
+              {{ text_input("Amostra biométrica", "biometric_sample", form_biometric_sample, "Informe o token biométrico", "Depois, este campo pode ser trocado pela leitura do dispositivo real.") }}
+              {{ textarea("Observações do atendimento", "notes", form_notes, "Detalhes opcionais do atendimento") }}
+              <div class="actions">
+                <button type="submit">Confirmar presença</button>
+                <a class="ghost" href="/records">Ver histórico</a>
+              </div>
+            </form>
+          </article>
+          <article class="panel accent">
+            <div class="header-row">
+              <div>
+                <p class="eyebrow">Comprovante</p>
+                <h2>Ultima confirmação</h2>
+                <p class="lead">Visualize o texto gerado antes de abrir a versao completa.</p>
+              </div>
+              {% if not record_id %}<span class="muted">Sem comprovante recente.</span>{% elif can_preview_receipt %}<a href="/receipts/{{ record_id }}.txt">Abrir comprovante</a>{% else %}<a href="{{ receipt_reauth_href|safe }}">Liberar comprovante</a>{% endif %}
+            </div>
+            <pre class="receipt">{{ receipt_text }}</pre>
+          </article>
+        </section>
+{% endblock %}

@@ -1,0 +1,36 @@
+{# Macros que reproduzem os fragmentos HTML antes gerados pelos Web*Mixin. #}
+
+{%- macro page_stat(label, value) -%}
+<div class="page-stat"><span>{{ label }}</span><strong>{{ value }}</strong></div>
+{%- endmacro -%}
+
+{%- macro metric(title, value, caption) -%}
+<article class="metric"><div class="eyebrow">{{ title }}</div><div class="metric-value">{{ value }}</div><div class="muted">{{ caption }}</div></article>
+{%- endmacro -%}
+
+{%- macro page_header(eyebrow, title, description, aside="") -%}
+        <section class="page-header">
+          <div class="page-copy">
+            <p class="eyebrow">{{ eyebrow }}</p>
+            <h1>{{ title }}</h1>
+            <p class="lead">{{ description }}</p>
+          </div>
+          {% if aside %}<div class="page-meta">{{ aside }}</div>{% endif %}
+        </section>
+{%- endmacro -%}
+
+{%- macro text_input(label, name, value, placeholder, hint="", autocomplete="off") -%}
+<label><span>{{ label }}</span><input type="text" name="{{ name }}" value="{{ value }}" placeholder="{{ placeholder }}" autocomplete="{{ autocomplete }}">{% if hint %}<div class="field-hint">{{ hint }}</div>{% endif %}</label>
+{%- endmacro -%}
+
+{%- macro textarea(label, name, value, placeholder) -%}
+<label><span>{{ label }}</span><textarea name="{{ name }}" placeholder="{{ placeholder }}" autocomplete="off">{{ value }}</textarea></label>
+{%- endmacro -%}
+
+{%- macro pagination(ctx) -%}
+{% if ctx %}<div class="page-nav">{% if ctx.previous_href %}<a href="{{ ctx.previous_href|safe }}">Anterior</a>{% endif %}<span>Página {{ ctx.page }} de {{ ctx.total_pages }}</span>{% if ctx.next_href %}<a href="{{ ctx.next_href|safe }}">Próxima</a>{% endif %}</div>{% endif %}
+{%- endmacro -%}
+
+{%- macro role_options(selected_role, options) -%}
+{% for value, label in options %}<option value="{{ value }}"{% if value == selected_role %} selected{% endif %}>{{ label }}</option>{% endfor %}
+{%- endmacro -%}

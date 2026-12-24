@@ -1,0 +1,43 @@
+{% extends "layout.html" %}
+{% set active_path = "" %}
+{% set auth_session = none %}
+{% block page_title %}Verificação em duas etapas{% endblock %}
+{% block content %}
+<section class="panel-grid narrow-left auth-layout">
+  <article class="panel solo">
+    <p class="eyebrow">Verificação em duas etapas</p>
+    <h1>Informe o código</h1>
+    <p class="lead">
+      Digite o código atual do seu app autenticador. Sem aparelho? Use um dos códigos de backup.
+    </p>
+    {% if error_message %}
+    <p class="error-banner" role="alert">{{ error_message }}</p>
+    {% endif %}
+    <form method="post" action="/mfa" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>
+        <span>Código de verificação</span>
+        <input type="text" name="code" value="" placeholder="000000 ou XXXX-XXXX" inputmode="numeric" autocomplete="one-time-code">
+      </label>
+      <div class="actions">
+        <button type="submit">Verificar</button>
+      </div>
+    </form>
+    {# Saída explícita: sem ela, quem errou de conta ficaria preso no segundo
+       fator até o idle timeout (computador compartilhado de recepção). #}
+    <form method="post" action="/logout" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="ghost">Sair e trocar de usuário</button>
+    </form>
+  </article>
+  <article class="panel accent auth-note">
+    <p class="eyebrow">Acesso protegido</p>
+    <h2>Camada adicional</h2>
+    <div class="keyline-list">
+      <div><strong>TOTP</strong><span>O código muda a cada 30 segundos no seu autenticador.</span></div>
+      <div><strong>Backup</strong><span>Cada código de backup só pode ser usado uma vez.</span></div>
+      <div><strong>Bloqueio</strong><span>Tentativas repetidas com falha são limitadas, como no login.</span></div>
+    </div>
+  </article>
+</section>
+{% endblock %}

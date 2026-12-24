@@ -1,0 +1,39 @@
+{% extends "layout.html" %}
+{% set active_path = "/setup" %}
+{% set auth_session = none %}
+{% block page_title %}Configuração inicial{% endblock %}
+{% block content %}
+<section class="panel-grid narrow-left auth-layout">
+  <article class="panel solo">
+    <p class="eyebrow">Configuração inicial</p>
+    <h1>Criar o primeiro administrador</h1>
+    <p class="lead">
+      Este fluxo fica disponível apenas enquanto não existir nenhum usuário.
+      Use uma senha forte com pelo menos 12 caracteres.
+    </p>
+    <form method="post" action="/setup" class="stack">
+      <input type="hidden" name="setup_token" value="{{ setup_token }}">
+      <label>
+        <span>Usuário</span>
+        <input type="text" name="username" value="{{ username }}" placeholder="Ex.: admin.local" autocomplete="username">
+      </label>
+      <label>
+        <span>Senha</span>
+        <input type="password" name="password" value="" placeholder="Senha forte" autocomplete="new-password">
+      </label>
+      <div class="actions">
+        <button type="submit">Criar administrador</button>
+      </div>
+    </form>
+  </article>
+  <article class="panel accent auth-note">
+    <p class="eyebrow">Preparação</p>
+    <h2>Antes de concluir</h2>
+    <div class="keyline-list">
+      <div><strong>Conta principal</strong><span>Escolha um nome de usuário individual para a administração.</span></div>
+      <div><strong>Senha inicial</strong><span>Prefira frase longa e exclusiva para o ambiente administrativo.</span></div>
+      <div><strong>Acesso local</strong><span>Essa etapa deve ser concluída apenas na máquina autorizada.</span></div>
+    </div>
+  </article>
+</section>
+{% endblock %}

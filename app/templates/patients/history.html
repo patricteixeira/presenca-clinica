@@ -1,0 +1,83 @@
+{% extends "layout.html" %}
+{% from "_macros.html" import page_header, page_stat, pagination %}
+{% block page_title %}Histórico do paciente{% endblock %}
+{% block content %}
+        {{ page_header(
+            "Pacientes",
+            "Histórico de presenças do paciente",
+            "Consulte o histórico individual de " ~ patient_full_name ~ " com recorte por semana, mês ou ano.",
+            aside=page_stat("Paciente", patient_full_name) ~ page_stat("Filtro ativo", selected_label) ~ page_stat("Registros", total|string),
+        ) }}
+        <section class="panel-grid narrow-left">
+          <article class="panel accent">
+            <p class="eyebrow">Paciente</p>
+            <h1>{{ patient_full_name }}</h1>
+            {% if patient_photo %}<img class="patient-history-photo" src="{{ patient_photo }}" alt="Foto do paciente">{% endif %}
+            <div class="keyline-list">
+              <div><strong>CPF/documento</strong><span>{{ document_masked }}</span></div>
+              <div><strong>Prontuário/laudo</strong><span>{{ medical_masked }}</span></div>
+              <div><strong>Contato</strong><span>{{ phone_masked }}</span></div>
+              <div><strong>Data de nascimento</strong><span>{{ birth_label or "Não informada" }}</span></div>
+            </div>
+            <div class="actions spaced-top">
+              {% if can_edit %}<a class="ghost" href="/patients/new?edit={{ patient_id }}">Editar cadastro</a>{% endif %}
+              <a class="ghost" href="/patients/{{ patient_id }}/frequency-sheet">Imprimir ficha</a>
+              <a class="ghost" href="/patients">Voltar para pacientes</a>
+              <a class="ghost" href="/records">Histórico geral</a>
+            </div>
+          </article>
+          <article class="panel">
+            <div class="header-row">
+              <div>
+                <p class="eyebrow">Filtros</p>
+                <h2>Histórico de presenças</h2>
+                <p class="lead">Aplique um recorte rápido para localizar os atendimentos do paciente.</p>
+              </div>
+            </div>
+            <form method="get" action="/patients/{{ patient_id }}/history" class="stack">
+              <label><span>Período</span>
+                <select name="period">
+                  <option value="all"{% if period == "all" %} selected{% endif %}>Todo o histórico</option>
+                  <option value="week"{% if period == "week" %} selected{% endif %}>Semana</option>
+                  <option value="month"{% if period == "month" %} selected{% endif %}>Mês</option>
+                  <option value="year"{% if period == "year" %} selected{% endif %}>Ano</option>
+                </select>
+              </label>
+              <div class="panel-grid history-filter-grid">
+                <label><span>Semana</span><input type="week" name="week" value="{{ week_value }}"></label>
+                <label><span>Mês</span><input type="month" name="month" value="{{ month_value }}"></label>
+                <label><span>Ano</span><input type="number" name="year" value="{{ year_value }}" placeholder="2026" min="2000" max="9999"></label>
+              </div>
+              <div class="actions">
+                <button type="submit">Aplicar filtro</button>
+                <a class="ghost" href="/patients/{{ patient_id }}/history">Limpar filtro</a>
+              </div>
+            </form>
+            <div class="table-wrap spaced-top">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Data e hora</th>
+                    <th>Status</th>
+                    <th>Método</th>
+                    <th>Observações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                {% for record in records %}
+                  <tr>
+                    <td>{{ record.check_in_at_label }}</td>
+                    <td>{{ record.status }}</td>
+                    <td>{{ record.biometric_mode }}</td>
+                    <td>{{ record.notes or "Sem observações." }}</td>
+                  </tr>
+                {% else %}
+                  <tr><td colspan="4" class="empty">Nenhum registro encontrado para o filtro selecionado.</td></tr>
+                {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {{ pagination(pagination_ctx) }}
+          </article>
+        </section>
+{% endblock %}

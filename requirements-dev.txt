@@ -1,0 +1,22 @@
+# Versões das ferramentas usadas nos testes e na validação do projeto.
+# Uso: python -m pip install -r requirements.txt -r requirements-dev.txt
+#
+# Validação local (docs/qualidade-e-testes.md)
+#   python -m flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+#   python -m flake8 . --count --max-complexity=10 --max-line-length=127 --statistics
+#   python -m pyright --pythonplatform Linux app
+#   python -m pyright --pythonplatform Windows app
+#   python -m compileall app tests
+flake8==7.3.0
+pyright==1.1.409
+pytest==9.1.1
+pip-audit==2.10.1
+coverage==7.14.0
+radon==6.0.1
+
+# Geração do PDF consolidado do manual de manutenção
+# (python scripts/gerar_manual_pdf.py). O Playwright é usado apenas para dirigir o
+# Chromium JÁ INSTALADO no sistema (canal chrome/msedge) — não é necessário rodar
+# `playwright install`, e nada disso entra no runtime da aplicação.
+markdown==3.10.2
+playwright==1.61.0

@@ -1,0 +1,42 @@
+{% extends "layout.html" %}
+{% set active_path = "" %}
+{% set auth_session = none %}
+{% block page_title %}Reautenticação{% endblock %}
+{% block content %}
+<section class="panel-grid narrow-left auth-layout">
+  <article class="panel solo">
+    <p class="eyebrow">Reautenticação</p>
+    <h1>Liberar acesso sensível</h1>
+    <p class="lead">
+      Confirme sua identidade e registre o motivo do acesso antes de abrir {{ scope_label }}.
+    </p>
+    <form method="post" action="/reauth" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ next_path }}">
+      <input type="hidden" name="scope" value="{{ scope }}">
+      <input type="hidden" name="target_id" value="{{ target_id }}">
+      <label>
+        <span>Senha atual</span>
+        <input type="password" name="password" value="" placeholder="Confirme sua senha" autocomplete="current-password">
+      </label>
+      <label>
+        <span>Motivo do acesso</span>
+        <textarea name="reason" placeholder="Ex.: revisão administrativa do registro 153 para conferência interna" autocomplete="off">{{ reason }}</textarea>
+      </label>
+      <div class="actions">
+        <button type="submit">Liberar acesso</button>
+        <a class="ghost" href="/">Cancelar</a>
+      </div>
+    </form>
+  </article>
+  <article class="panel accent auth-note">
+    <p class="eyebrow">Trilha reforçada</p>
+    <h2>O que fica registrado</h2>
+    <div class="keyline-list">
+      <div><strong>Escopo</strong><span>O sistema registra qual área sensível foi liberada.</span></div>
+      <div><strong>Motivo</strong><span>O texto do motivo não fica exposto em claro; apenas um hash e o tamanho são auditados.</span></div>
+      <div><strong>Janela curta</strong><span>A liberação expira rapidamente e vale apenas para esse tipo de acesso.</span></div>
+    </div>
+  </article>
+</section>
+{% endblock %}

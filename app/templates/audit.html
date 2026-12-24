@@ -1,0 +1,61 @@
+{% extends "layout.html" %}
+{% from "_macros.html" import page_header, page_stat, pagination %}
+{% block page_title %}Auditoria{% endblock %}
+{% block content %}
+            {{ page_header(
+                "Auditoria",
+                "Trilha de eventos",
+                "Acompanhe ações operacionais e eventos de segurança sem expor informações sensíveis em texto livre.",
+                aside=page_stat("Eventos", total|string) ~ page_stat("Página", page|string) ~ page_stat("Cadeia", chain_label),
+            ) }}
+            <section class="panel">
+              <div class="header-row">
+                <div>
+                  <p class="eyebrow">Auditoria</p>
+                  <h1>Trilha de eventos</h1>
+                  <p class="lead">
+                    Os registros abaixo armazenam apenas IDs operacionais, acao, rota e hash
+                    de origem. Metadados com chaves potencialmente sensíveis são redigidos
+                    automaticamente antes da persistência.
+                  </p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Quando</th>
+                      <th>Ator</th>
+                      <th>Acao</th>
+                      <th>Entidade</th>
+                      <th>ID</th>
+                      <th>Status</th>
+                      <th>Rota</th>
+                      <th>Origem</th>
+                      <th>Hash</th>
+                      <th>Metadados</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                  {% for log in logs %}
+                    <tr>
+                      <td>{{ log.when_label }}</td>
+                      <td>{{ log.actor_username }}</td>
+                      <td>{{ log.action }}</td>
+                      <td>{{ log.entity_type }}</td>
+                      <td>{{ log.entity_id }}</td>
+                      <td>{{ log.status }}</td>
+                      <td><code>{{ log.route }}</code></td>
+                      <td><code>{{ log.source_hash }}</code></td>
+                      <td><code>{{ log.event_hash16 }}</code></td>
+                      <td><code>{{ log.metadata_json }}</code></td>
+                    </tr>
+                  {% else %}
+                    <tr><td colspan="10" class="empty">Nenhum evento de auditoria registrado.</td></tr>
+                  {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              {{ pagination(pagination_ctx) }}
+            </section>
+{% endblock %}

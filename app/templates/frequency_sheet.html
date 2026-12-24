@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ficha de frequência individual | {{ APP_TITLE }}</title>
+  <link rel="stylesheet" href="{{ FREQUENCY_SHEET_STYLES_ROUTE }}">
+  <script defer src="{{ FREQUENCY_SHEET_SCRIPT_ROUTE }}"></script>
+</head>
+<body class="frequency-sheet-screen">
+  <div class="print-toolbar">
+    <a href="/patients/{{ sheet.patient.id }}/history">Voltar</a>
+    <button type="button" data-print-sheet>Imprimir ficha</button>
+  </div>
+  <main class="frequency-sheet-page">
+    <table class="cfi-header" aria-label="Cabeçalho da ficha">
+      <tr>
+        <td class="cfi-brand-cell">
+          <div class="cfi-brand">
+            <img src="{{ BRAND_LOGO_ROUTE }}" alt="">
+            <div>
+              <strong>{{ APP_TITLE }}</strong>
+              <span>{{ APP_TAGLINE }}</span>
+            </div>
+          </div>
+        </td>
+        <td class="cfi-title-cell">Ficha de frequência individual</td>
+      </tr>
+    </table>
+    <table class="cfi-table cfi-patient-data" aria-label="Dados do paciente">
+      <thead>
+        <tr>
+          <th colspan="2">Dados do Paciente:</th>
+          <th colspan="2">Data e Hora: {{ sheet.date_time }}</th>
+        </tr>
+      </thead>
+      <tbody>{% for left_item, right_item in patient_field_rows %}
+      <tr>
+        <th>{{ left_item[0] }}:</th>
+        <td>{{ left_item[1] }}</td>
+        <th>{{ right_item[0] }}:</th>
+        <td>{{ right_item[1] }}</td>
+      </tr>{% endfor %}
+      </tbody>
+    </table>
+    <section class="cfi-section">
+      <h2>Dados de Identificação do Paciente</h2>
+      <table class="cfi-table cfi-identification" aria-label="Dados de identificação do paciente">
+        <tr>
+          <th>Nome:</th>
+          <td colspan="3">{{ ident.get("Nome", "") }}</td>
+        </tr>
+        <tr>
+          <th>Mãe:</th>
+          <td colspan="3">{{ ident.get("Mãe", "") }}</td>
+        </tr>
+        <tr>
+          <th>CNS:</th>
+          <td colspan="3">{{ ident.get("CNS", "") }}</td>
+        </tr>
+        <tr>
+          <th>Validade APAC:</th>
+          <td>{{ ident.get("Validade APAC", "") }}</td>
+          <th>Número da APAC:</th>
+          <td>{{ ident.get("Número da APAC", "") }}</td>
+        </tr>
+        <tr>
+          <th>Unidade de cadastro:</th>
+          <td class="cfi-unit">{{ unit_name }}</td>
+          <th>Prontuário:</th>
+          <td>{{ ident.get("Prontuário", "") }}</td>
+        </tr>
+      </table>
+    </section>
+    <table class="cfi-authorization" aria-label="Autorização">
+      <tr>
+        <td class="auth-prefix">Eu</td>
+        <td class="auth-name">{{ sheet.authorization_patient_name }}</td>
+        <td>recebi o atendimento acima informado conforme prescrição médica.</td>
+      </tr>
+    </table>
+    <table class="cfi-procedures" aria-label="Procedimentos">
+      <tr>
+        <td class="procedure-label">Procedimento Principal:</td>
+        <td>{{ sheet.primary_procedure }}</td>
+      </tr>
+      <tr>
+        <td class="procedure-label">Procedimento Secundário:</td>
+        <td>{{ sheet.secondary_procedures }}</td>
+      </tr>
+    </table>
+    <p class="cfi-note">Conforme registros digitais de frequência abaixo:</p>
+    <table class="cfi-table cfi-attendance" aria-label="Registros digitais de frequência">
+      <thead>
+        <tr>
+          <th>Nº</th>
+          <th>Data</th>
+          <th>Entrada</th>
+          <th>Assinatura digital entrada</th>
+          <th>Saída</th>
+          <th>Assinatura digital saída</th>
+          <th>Procedimento</th>
+          <th>Observação</th>
+        </tr>
+      </thead>
+      <tbody>{% for row in sheet.attendance_rows %}
+        <tr>
+          <td class="center">{{ row.sequence }}</td>
+          <td>{{ row.date }}</td>
+          <td>{{ row.entry_time }}</td>
+          <td class="signature-cell">{{ row.entry_digital_signature_value }}</td>
+          <td>{{ row.exit_time }}</td>
+          <td class="signature-cell">{{ row.exit_digital_signature_value }}</td>
+          <td>{{ row.procedure }}</td>
+          <td>{{ row.observation }}</td>
+        </tr>{% else %}
+        <tr><td colspan="8" class="center">Nenhum registro de frequência encontrado.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+    <footer class="cfi-footer">
+      <div><span>Responsável:</span></div>
+      <div><span>Administrativo:</span></div>
+    </footer>
+  </main>
+</body>
+</html>
