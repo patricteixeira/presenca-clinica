@@ -15,23 +15,30 @@ fictícios. A integração com equipamento físico requer um conector próprio.
 
 [![Do login à auditoria no Presença Clínica. Abrir a demonstração em formato horizontal.](docs/demonstracao/capa-horizontal.png)](docs/demonstracao/presenca-clinica.mp4?raw=true)
 
-**[Assistir em tela horizontal · 2min51s](docs/demonstracao/presenca-clinica.mp4?raw=true)** ·
-[Versão vertical · 2min56s](docs/demonstracao/presenca-clinica-vertical.mp4?raw=true) ·
+**[Assistir em tela horizontal · 2min53s](docs/demonstracao/presenca-clinica.mp4?raw=true)** ·
+[Versão vertical · 3min06s](docs/demonstracao/presenca-clinica-vertical.mp4?raw=true) ·
 [Capa vertical](docs/demonstracao/capa-vertical.png)
 
-Os vídeos têm legendas em português e oito capítulos. Na versão horizontal,
-use os horários abaixo para ir direto à função que deseja conhecer.
+[Ver as 17 telas no computador e no celular](docs/demonstracao/telas/README.md)
 
-| Início | O que acontece na tela |
-| --- | --- |
-| 00:00 | A recepção entra com a conta individual e confirma o segundo fator. |
-| 00:12 | A equipe cadastra um paciente, seleciona o procedimento e confirma a primeira presença. |
-| 00:41 | A busca por nome retorna duas pacientes. A equipe confere o cadastro, filtra o histórico por mês e abre a ficha de frequência. |
-| 01:08 | A recepção busca pelo prontuário e repete a validação após uma amostra recusada. |
-| 01:24 | A equipe consulta a lista geral de presenças e libera um comprovante. |
-| 01:51 | O administrador cria uma conta e escolhe o perfil de auditoria. |
-| 02:20 | A trilha de eventos identifica quem criou a conta e quando. |
-| 02:33 | A nova conta consulta os registros em modo de leitura e encerra a sessão. |
+As duas gravações usam dados fictícios, têm legendas em português e não têm áudio.
+O formato horizontal é 16:9 e o vertical é 4:5. Os tempos abaixo indicam o início
+de cada capítulo.
+
+| Horizontal | Vertical | Etapa |
+| --- | --- | --- |
+| 00:00 | 00:00 | Login da recepção e verificação em duas etapas. |
+| 00:15 | 00:16 | Cadastro de Caio, seleção do procedimento e primeira presença. |
+| 00:45 | 00:47 | Lista de pacientes, busca por nome, filtro mensal e ficha para impressão. |
+| 01:13 | 01:17 | Busca por prontuário e confirmação após uma amostra simulada recusada. |
+| 01:30 | 01:35 | Histórico geral de presenças e liberação de um comprovante. |
+| 01:52 | 02:01 | Criação de uma conta com o perfil de auditoria. |
+| 02:17 | 02:27 | Conferência da integridade da trilha e do evento de criação da conta. |
+| 02:35 | 02:47 | Consulta com permissão de leitura e encerramento da sessão. |
+
+A interface gravada usa Merchant nos títulos e Synapsis nos textos e controles.
+As fontes são locais e não acompanham o repositório. Em dispositivos sem
+essas famílias, o navegador usa fontes alternativas.
 
 ## Antes de começar
 

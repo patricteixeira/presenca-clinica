@@ -386,7 +386,7 @@ def audit_page() -> Response:
         logs=log_rows,
         total=total,
         page=page,
-        chain_label="Integra" if chain_is_valid else "Alerta",
+        chain_label="Íntegra" if chain_is_valid else "Alerta",
         pagination_ctx=web_support.pagination_context("/audit", page=page, total_items=total),
     )
     return html_response(html)

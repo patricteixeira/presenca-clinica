@@ -8,10 +8,9 @@
                 "Gerencie acessos internos, papéis de operação e estado das contas do sistema.",
                 aside=page_stat("Usuários", total|string) ~ page_stat("Perfis", role_choices|length|string),
             ) }}
-            <section class="panel-grid narrow-left">
+            <section class="panel-grid accounts">
               <article class="panel">
-                <p class="eyebrow">Administração</p>
-                <h1>Criar usuário</h1>
+                <h2>Criar usuário</h2>
                 <p class="lead">Cadastre contas para recepção, auditoria ou administração com senha inicial forte.</p>
                 <form method="post" action="/users" class="stack">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -45,39 +44,33 @@
               <article class="panel">
                 <div class="header-row">
                   <div>
-                    <p class="eyebrow">RBAC</p>
-                    <h2>Usuários e perfis</h2>
+                    <h2>Contas da equipe</h2>
                     <p class="lead">Edite permissões, encerre sessões ou autorize a recuperação de senha.</p>
                   </div>
                 </div>
-                <div class="table-wrap">
+                <div class="table-wrap" role="region" aria-label="Usuários e perfis" tabindex="0">
                   <table>
                     <thead>
                       <tr>
-                        <th>ID</th>
-                        <th>Usuário</th>
-                        <th>Papel</th>
-                        <th>Status</th>
-                        <th>Unidade</th>
-                        <th>Atualizado</th>
-                        <th></th>
+                        <th scope="col">Conta</th>
+                        <th scope="col">Permissões e acesso</th>
                       </tr>
                     </thead>
                     <tbody>
                     {% for user in users %}
                       <tr>
-                        <td>{{ user.id }}</td>
-                        <td>{{ user.username }}</td>
-                        <td>{{ user.role_label }}</td>
-                        <td>{{ "Ativo" if user.is_active else "Inativo" }}</td>
-                        <td>{{ user.unit_label }}</td>
-                        <td>{{ user.updated_label }}</td>
+                        <th scope="row" class="user-summary">
+                          <strong>{{ user.username }}</strong>
+                          <span>{{ user.role_label }} · {{ "Ativo" if user.is_active else "Inativo" }}</span>
+                          <span>Unidade {{ user.unit_label }}</span>
+                          <small>ID {{ user.id }} · Atualizado em {{ user.updated_label }}</small>
+                        </th>
                         <td>
                           <form method="post" action="/users/update" class="inline-edit">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="user_id" value="{{ user.id }}">
-                            <select name="role">{{ role_options(user.role, role_choices) }}</select>
-                            <select name="unit_id" title="Unidade">
+                            <select name="role" aria-label="Papel de {{ user.username }}">{{ role_options(user.role, role_choices) }}</select>
+                            <select name="unit_id" aria-label="Unidade de {{ user.username }}" title="Unidade">
                               <option value="">Sem unidade</option>
                               {% for unit in units %}<option value="{{ unit.id }}"{% if user.unit_id == unit.id %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}
                             </select>
@@ -100,7 +93,7 @@
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="user_id" value="{{ user.id }}">
                             <label><input type="checkbox" name="identity_checked" required> Identidade conferida presencialmente</label>
-                            <button type="submit">Autorizar recuperação de senha</button>
+                            <button type="submit" class="ghost">Autorizar recuperação de senha</button>
                           </form>
                           <form method="post" action="/users/reset-mfa" class="inline-edit"
                                 data-confirm="Zerar o segundo fator (MFA) deste usuário? Ele fará novo cadastro no próximo login.">
@@ -113,7 +106,7 @@
                         </td>
                       </tr>
                     {% else %}
-                      <tr><td colspan="7" class="empty">Nenhum usuário cadastrado.</td></tr>
+                      <tr><td colspan="2" class="empty">Nenhum usuário cadastrado.</td></tr>
                     {% endfor %}
                     </tbody>
                   </table>

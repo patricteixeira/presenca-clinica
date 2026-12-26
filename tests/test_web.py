@@ -1555,6 +1555,49 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(headers["Content-Type"], "image/svg+xml; charset=utf-8")
         self.assertTrue(isinstance(body, bytes) and len(body) > 0)
 
+    def test_typography_uses_installed_families_and_system_fallbacks(self) -> None:
+        """O navegador escolhe as famílias da interface sem baixar arquivos de fontes."""
+        css = self.request("/assets/app.css", include_cookies=False)[2]
+        self.assertIn('--text: "Synapsis", "Segoe UI", Arial, sans-serif', css)
+        self.assertIn('--display: "Merchant", "Merchant Typeface", Georgia, serif', css)
+        self.assertRegex(css, r'body\s*\{[^}]*var\(--text\)')
+        self.assertRegex(css, r'h1, \.access \.brand-copy strong\s*\{[^}]*var\(--display\)')
+        self.assertNotRegex(css, r"@import|@font-face|url\([^)]*\.(?:woff2?|otf|ttf)")
+
+    def test_font_files_are_not_public_assets(self) -> None:
+        """A rota pública de estilos não autoriza o download de fontes."""
+        for name in ("archivo-latin-standard-normal.woff2", "Synapsis-Regular.ttf", "Merchant-VF.ttf"):
+            status, _, _ = self.request(f"/static/{name}", include_cookies=False, decode_body=False)
+            self.assertEqual(status, "404 Not Found")
+
+    def test_access_and_dashboard_have_keyboard_landmarks(self) -> None:
+        """Login e painel mantêm hierarquia e salto por teclado para o conteúdo."""
+        body = self.request("/login")[2]
+        self.assertIn('href="#conteudo"', body)
+        self.assertIn('<main id="conteudo"', body)
+        self.assertNotIn('aria-label="Navegação principal"', body)
+        self.login()
+        body = self.request("/")[2]
+        self.assertIn('aria-labelledby="movimento"', body)
+        self.assertIn('id="movimento"', body)
+        self.assertEqual(body.count('aria-current="page"'), 1)
+        self.assertEqual(body.count("<h1"), 1)
+
+    def test_operational_tables_are_named_and_keyboard_scrollable(self) -> None:
+        """O título e o nome da região permanecem acessíveis acima das colunas."""
+        self.login()
+        self._check_table_region("/records", "Atendimentos")
+        self.reauth("/users")
+        self._check_table_region("/users", "Usuários e perfis")
+        self.reauth("/audit")
+        self._check_table_region("/audit", "Trilha de eventos")
+
+    def _check_table_region(self, path: str, label: str) -> None:
+        status, _, body = self.request(path)
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(body.count("<h1"), 1)
+        self.assertIn(f'role="region" aria-label="{label}" tabindex="0"', body)
+
     def test_shared_stylesheet_is_served_publicly(self) -> None:
         """Valida que a folha de estilos compartilhada e servida como recurso público local."""
 
@@ -3432,6 +3475,7 @@ class WebFlowTests(unittest.TestCase):
         status, _, body = self.request(f"/patients/{paciente.id}/history")
         self.assertEqual(status, "200 OK")
         self.assertIn("Histórico de presenças do paciente", body)
+        self.assertIn('<th scope="row">', body)
         self.assertIn("Paciente Histórico", body)
         self.assertIn(f'href="/patients/new?edit={paciente.id}"', body)
         self.assertIn("Editar cadastro", body)
@@ -3658,6 +3702,7 @@ class WebFlowTests(unittest.TestCase):
         status, _, body = self.request(f"/records?record={record.id}")
         self.assertEqual(status, "200 OK")
         self.assertIn("Registros de presença", body)
+        self.assertIn('<th scope="row">Paciente Registro</th>', body)
         self.assertIn("Detalhe do registro", body)
         self.assertIn("Comprovante protegido. Reautentique a sessão", body)
         self.assertRegex(body, r'href="/reauth\?[^"]+&amp;')
@@ -3685,6 +3730,8 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(status, "200 OK")
         self.assertIn("Usuários e perfis", body)
         self.assertIn("Criar usuário", body)
+        self.assertIn('aria-label="Papel de admin.test"', body)
+        self.assertIn('aria-label="Unidade de admin.test"', body)
         self.assertIn("Senha inicial", body)
         self.assertNotIn("Nova senha opcional", body)
         self.assertNotIn("Autorizar recuperação de senha", body)
@@ -3702,6 +3749,9 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("Trilha de eventos", body)
         self.assertIn("Metadados com chaves potencialmente sensíveis são redigidos", body)
         self.assertIn("Cadeia", body)
+        self.assertIn("<span>Cadeia</span><strong>Íntegra</strong>", body)
+        self.assertIn('data-label="Quando · Ator"', body)
+        self.assertIn('data-label="Origem · Hash"', body)
 
     def test_logout_requires_csrf_and_invalidates_session(self) -> None:
         """POST /logout sem CSRF deve falhar; com CSRF deve invalidar a sessão e redirecionar.

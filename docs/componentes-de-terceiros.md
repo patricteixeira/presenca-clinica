@@ -39,6 +39,11 @@ acompanha cada componente.
 
 As ferramentas de `requirements-dev.txt` são usadas no desenvolvimento.
 
+A interface usa as famílias **Synapsis** e **Merchant** (Merchant Typeface)
+quando já instaladas no dispositivo que exibe a página. Os arquivos das fontes
+não acompanham o projeto. Em outros dispositivos, o navegador seleciona as
+alternativas do sistema definidas na folha de estilos.
+
 Ao mudar `requirements.lock`, confira a versão instalada com `python -m pip show
 NOME_DO_PACOTE` e os arquivos de licença em seu diretório `*.dist-info`. Atualize
 esta tabela e as cópias de avisos correspondentes. O fornecedor do leitor deve

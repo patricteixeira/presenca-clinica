@@ -8,13 +8,13 @@
             "Acompanhe cada confirmação, selecione um registro e abra o comprovante correspondente.",
             aside=page_stat("Total de registros", total|string) ~ page_stat("Selecionado", selected_label),
         ) }}
-        <section class="panel-grid">
+        <section class="panel-grid ledger">
           <article class="panel">
             <div class="header-row">
               <h2>Atendimentos</h2>
               {% if can_attendance_create %}<a class="ghost" href="/attendance">Novo atendimento</a>{% else %}<span class="muted">Acesso somente leitura.</span>{% endif %}
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap" role="region" aria-label="Atendimentos" tabindex="0">
               <table>
                 <thead>
                   <tr>
@@ -23,18 +23,18 @@
                     <th>Data e hora</th>
                     <th>Status</th>
                     <th>Método</th>
-                    <th></th>
+                    <th>Ações</th>
                   </tr>
                 </thead>
                 <tbody>
                 {% for record in records %}
                   <tr{% if record.is_selected %} class="selected"{% endif %}>
                     <td>{{ record.id }}</td>
-                    <td>{{ record.patient_name }}</td>
+                    <th scope="row">{{ record.patient_name }}</th>
                     <td>{{ record.check_in_at_label }}</td>
                     <td>{{ record.status }}</td>
                     <td>{{ record.biometric_mode }}</td>
-                    <td><a href="/records?record={{ record.id }}">detalhes</a></td>
+                    <td><a href="/records?record={{ record.id }}" aria-label="Detalhes do registro {{ record.id }}"{% if record.is_selected %} aria-current="true"{% endif %}>Detalhes</a></td>
                   </tr>
                 {% else %}
                   <tr><td colspan="6" class="empty">Ainda não há presenças confirmadas.</td></tr>

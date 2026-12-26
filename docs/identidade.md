@@ -21,6 +21,28 @@ Não há prestador, número de registro, endereço ou razão social predefinidos
 retorna apenas os dados do paciente e dos atendimentos. Mantêm-se as respostas
 403 para acesso negado e 404 para paciente inexistente.
 
+## Contrato visual da aplicação
+
+O domínio continua sendo a confirmação de presença. O desenho usa a escala
+tipográfica, o alinhamento entre colunas e os espaços entre seções para ordenar
+o conteúdo. Não cria etapas nem modifica o que cada perfil recebe.
+
+| Entrada | Saída e restrições |
+| --- | --- |
+| `auth_session: sessão ou None`, `active_path: str` e permissões booleanas | HTML com um único título principal, atalho para o conteúdo, nome do produto e, nas áreas autenticadas, navegação por perfil com indicação da página atual. No login e no segundo fator a marca ocupa uma coluna própria. |
+| `recent_records: list[dict]` com `id: int`, `patient_name: str` e `check_in_at_label: str` | Lista de até cinco presenças, da mais recente para a mais antiga. O nome, o horário e o link do registro ficam alinhados. Sem registros, exibir a orientação existente. |
+| Dados de pacientes, registros, contas e eventos já filtrados pelo servidor | Preservar máscaras, escape de texto, campos, mensagens, links, métodos, tokens e confirmações. Separar visualmente o resumo das ações. Tabelas largas aceitam foco e rolagem interna identificada. O documento não rola na horizontal a partir de 320 px. |
+| `GET /assets/app.css` e famílias disponíveis no dispositivo | CSS em texto. A marca de entrada e os títulos principais usam Merchant. Navegação, textos, formulários e tabelas usam Synapsis. Se indisponíveis, usar Georgia ou outra serifada para os títulos e Segoe UI ou outra sem serifa para a interface. Não distribuir fontes nem consultar serviços externos. |
+| `chain_is_valid: bool` na página de auditoria | O indicador “Cadeia” exibe “Íntegra” se a verificação for positiva e “Alerta” caso contrário. |
+
+O destaque de navegação usa forma e cor. O foco deve ser visível pelo teclado.
+Nas telas estreitas, cada linha de registro é identificada pelo nome do
+paciente ou pela data no histórico individual. A ação de detalhes deve ficar
+visível sem rolagem lateral. Os eventos de auditoria mantêm os rótulos de
+cada grupo de dados junto aos valores, sem cortar a data ou ocultar campos.
+Textos extensos, valores de auditoria e comprovantes podem quebrar linhas.
+A ficha de frequência mantém a apresentação específica para impressão.
+
 ## Instalação independente
 
 | Entrada | Tipo e restrições | Efeito |

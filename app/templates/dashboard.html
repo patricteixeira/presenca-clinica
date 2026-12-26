@@ -2,25 +2,25 @@
 {% from "_macros.html" import patient_search %}
 {% block page_title %}Painel{% endblock %}
 {% block content %}
-<section class="lookup-panel panel">
+<section class="lookup-panel panel opening">
   <p class="eyebrow">{{ "Recepção" if can_attendance_create else "Consulta" }}</p>
   <h1>{{ "Iniciar atendimento" if can_attendance_create else "Consultar pacientes" }}</h1>
   <p class="lead">{% if can_attendance_create %}Encontre o paciente para registrar a presença ou consultar a ficha.{% else %}Localize o histórico de um paciente ou confira os registros recentes.{% endif %}</p>
   {{ patient_search(auth_session.session.csrf_token, can_create=can_patients_edit) }}
 </section>
-<section class="panel recent">
+<section class="panel recent" aria-labelledby="movimento">
   <div class="header-row">
-    <h2>Movimento recente</h2>
+    <h2 id="movimento">Movimento recente</h2>
     <a href="/records">Ver todos os registros <span aria-hidden="true">→</span></a>
   </div>
   {% if recent_records %}
   <ul class="activity">
     {% for record in recent_records %}
     <li>
-      <span class="check" aria-hidden="true">✓</span>
+      <span class="index" aria-hidden="true">{{ "%02d"|format(loop.index) }}</span>
       <strong>{{ record.patient_name }}</strong>
       <span class="activity-time">{{ record.check_in_at_label }}</span>
-      <a href="/records?record={{ record.id }}">Ver registro <span aria-hidden="true">→</span></a>
+      <a href="/records?record={{ record.id }}" aria-label="Ver registro de {{ record.patient_name }} em {{ record.check_in_at_label }}">Ver registro <span aria-hidden="true">↗</span></a>
     </li>
     {% endfor %}
   </ul>

@@ -5,53 +5,32 @@
             {{ page_header(
                 "Auditoria",
                 "Trilha de eventos",
-                "Acompanhe ações operacionais e eventos de segurança sem expor informações sensíveis em texto livre.",
+                "Metadados com chaves potencialmente sensíveis são redigidos automaticamente antes do armazenamento.",
                 aside=page_stat("Eventos", total|string) ~ page_stat("Página", page|string) ~ page_stat("Cadeia", chain_label),
             ) }}
-            <section class="panel">
-              <div class="header-row">
-                <div>
-                  <p class="eyebrow">Auditoria</p>
-                  <h1>Trilha de eventos</h1>
-                  <p class="lead">
-                    Os registros abaixo armazenam apenas IDs operacionais, acao, rota e hash
-                    de origem. Metadados com chaves potencialmente sensíveis são redigidos
-                    automaticamente antes da persistência.
-                  </p>
-                </div>
-              </div>
-              <div class="table-wrap">
+            <section class="panel audit-log">
+              <div class="table-wrap" role="region" aria-label="Trilha de eventos" tabindex="0">
                 <table>
                   <thead>
                     <tr>
-                      <th>Quando</th>
-                      <th>Ator</th>
-                      <th>Acao</th>
-                      <th>Entidade</th>
-                      <th>ID</th>
-                      <th>Status</th>
-                      <th>Rota</th>
-                      <th>Origem</th>
-                      <th>Hash</th>
-                      <th>Metadados</th>
+                      <th scope="col">Quando · Ator</th>
+                      <th scope="col">Ação · Rota</th>
+                      <th scope="col">Entidade · Status</th>
+                      <th scope="col">Origem · Hash</th>
+                      <th scope="col">Metadados</th>
                     </tr>
                   </thead>
                   <tbody>
                   {% for log in logs %}
                     <tr>
-                      <td>{{ log.when_label }}</td>
-                      <td>{{ log.actor_username }}</td>
-                      <td>{{ log.action }}</td>
-                      <td>{{ log.entity_type }}</td>
-                      <td>{{ log.entity_id }}</td>
-                      <td>{{ log.status }}</td>
-                      <td><code>{{ log.route }}</code></td>
-                      <td><code>{{ log.source_hash }}</code></td>
-                      <td><code>{{ log.event_hash16 }}</code></td>
-                      <td><code>{{ log.metadata_json }}</code></td>
+                      <td data-label="Quando · Ator">{{ log.when_label }}<span>{{ log.actor_username }}</span></td>
+                      <td data-label="Ação · Rota"><strong>{{ log.action }}</strong><code>{{ log.route }}</code></td>
+                      <td data-label="Entidade · Status">{{ log.entity_type }} · ID {{ log.entity_id }}<span>{{ log.status }}</span></td>
+                      <td data-label="Origem · Hash"><code>{{ log.source_hash }}</code><code>{{ log.event_hash16 }}</code></td>
+                      <td data-label="Metadados"><code>{{ log.metadata_json }}</code></td>
                     </tr>
                   {% else %}
-                    <tr><td colspan="10" class="empty">Nenhum evento de auditoria registrado.</td></tr>
+                    <tr><td colspan="5" class="empty">Nenhum evento de auditoria registrado.</td></tr>
                   {% endfor %}
                   </tbody>
                 </table>

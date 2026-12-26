@@ -11,7 +11,7 @@
         <section class="panel-grid narrow-left">
           <article class="panel accent">
             <p class="eyebrow">Paciente</p>
-            <h1>{{ patient_full_name }}</h1>
+            <h2>{{ patient_full_name }}</h2>
             {% if patient_photo %}<img class="patient-history-photo" src="{{ patient_photo }}" alt="Foto do paciente">{% endif %}
             <div class="keyline-list">
               <div><strong>CPF/documento</strong><span>{{ document_masked }}</span></div>
@@ -53,7 +53,7 @@
                 <a class="ghost" href="/patients/{{ patient_id }}/history">Limpar filtro</a>
               </div>
             </form>
-            <div class="table-wrap spaced-top">
+            <div class="table-wrap spaced-top" role="region" aria-label="Histórico de presenças" tabindex="0">
               <table>
                 <thead>
                   <tr>
@@ -66,7 +66,7 @@
                 <tbody>
                 {% for record in records %}
                   <tr>
-                    <td>{{ record.check_in_at_label }}</td>
+                    <th scope="row">{{ record.check_in_at_label }}</th>
                     <td>{{ record.status }}</td>
                     <td>{{ record.biometric_mode }}</td>
                     <td>{{ record.notes or "Sem observações." }}</td>
