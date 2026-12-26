@@ -1,5 +1,11 @@
 # Integração com leitor biométrico real — contrato `BiometricProvider`
 
+> **Limite desta versão**. A simulação só funciona em ambiente local com
+> dados fictícios. Produção exige preparação separada da base e recusa o
+> texto do simulador. Configurar uma classe de leitor ainda exige integrar
+> e homologar o canal autenticado de captura. Consulte o
+> [aceite atual](aceite-seguranca.md) e o [guia de implantação](../DEPLOY.md).
+
 **Público-alvo:** fornecedor do leitor biométrico (fabricante ou integrador) que implementará
 o conector entre o hardware real e o sistema Presença Clínica.
 
@@ -292,13 +298,21 @@ conforme a documentação do próprio fornecedor.
 
 ### 5.2 Ativação por configuração
 
-A ativação é feita por uma única variável de ambiente, no formato `modulo:Classe`:
+Em produção, instale o adaptador como um arquivo `.py` de nível superior
+em caminho de importação protegido. Defina `APP_BIOMETRIC_PROVIDER_SHA256`
+com os 64 dígitos hexadecimais da versão homologada, obtidos por canal de
+confiança. O módulo é conferido antes da importação. A forma com ponto,
+como `integracao.leitor`, fica restrita ao desenvolvimento. Controle à parte
+o SDK, os drivers e as bibliotecas nativas. O verificador só deve ser usado
+com código previamente revisado em ambiente isolado.
+
+Indique o adaptador por `modulo:Classe` no ambiente do serviço.
 
 ```bash
-APP_BIOMETRIC_PROVIDER=integracao.leitor:LeitorExemplo
+APP_BIOMETRIC_PROVIDER=leitor_autorizado:LeitorExemplo
 ```
 
-- Vazia (padrão), o sistema usa o provedor **simulado** de demonstração
+- Vazia no desenvolvimento, a aplicação usa o provedor **simulado** de demonstração
   (`MockBiometricProvider`), que apenas compara um token de texto — não faz biometria real.
 - Preenchida, o sistema importa o módulo, localiza a classe e a instancia **no boot**.
 
@@ -325,14 +339,15 @@ paciente, com um `TypeError` sem contexto na tela da recepção.
 
 ### 5.4 Guarda de produção contra o provedor simulado
 
-Com `APP_ENV=production`, o sistema **se recusa a subir** com o provedor simulado:
+O servidor web em `APP_ENV=production` exige `APP_BIOMETRIC_PROVIDER`
+configurado e `APP_ALLOW_MOCK_BIOMETRICS=false`. Essa checagem de configuração
+não comprova a origem da captura. O conector ainda requer homologação.
 
-> `MockBiometricProvider não é aceito em produção; injete um BiometricProvider real ou
-> defina APP_ALLOW_MOCK_BIOMETRICS=true para uma demonstração consciente.`
-
-Ou seja: em produção, ou o `APP_BIOMETRIC_PROVIDER` aponta para o conector real do
-fornecedor, ou a equipe responsável assume explicitamente o risco da simulação com
-`APP_ALLOW_MOCK_BIOMETRICS=true`. Um provider real nunca é bloqueado por essa guarda.
+O cadastro recusa modelo de outro provedor ou sem digest. A conferência
+exige o mesmo provedor no modelo e no resultado, disponibilidade explícita,
+correspondência positiva e pontuação finita. Uma falha ou resposta incoerente
+interrompe a operação sem gravar presença. O código público não inclui um
+canal autenticado até um sensor físico. Veja os [critérios de liberação](avaliacao-seguranca.md).
 
 ---
 
@@ -358,7 +373,7 @@ Após instalá-lo, configure `APP_BIOMETRIC_PROVIDER=modulo:Classe` e reinicie o
 O verificador é uma conferência parcial automatizada, não prova de precisão do leitor:
 
 ```bash
-python scripts/verificar_provider.py integracao.leitor:LeitorExemplo
+python scripts/verificar_provider.py leitor_autorizado:LeitorExemplo
 ```
 
 Sem amostras, o ciclo completo fica pulado. Com amostras, o verificador reutiliza a
@@ -377,13 +392,13 @@ transforma este documento em um comando com resultado **aprovado/reprovado**, e 
 precisa de banco de dados, de paciente nem do autor do sistema**:
 
 ```bash
-python scripts/verificar_provider.py integracao.leitor:LeitorExemplo
+python scripts/verificar_provider.py leitor_autorizado:LeitorExemplo
 ```
 
 Com o leitor conectado e duas capturas em mãos, ele também exercita o ciclo completo:
 
 ```bash
-python scripts/verificar_provider.py integracao.leitor:LeitorExemplo \
+python scripts/verificar_provider.py leitor_autorizado:LeitorExemplo \
     --amostra "<captura do dedo cadastrado>" \
     --amostra-errada "<captura de outro dedo>"
 ```
@@ -434,7 +449,7 @@ testes configurado em `APP_TEST_DATABASE_URL`, conforme o `README`):
 
    ```bash
    # PowerShell
-   $env:APP_BIOMETRIC_PROVIDER = "integracao.leitor:LeitorExemplo"
+   $env:APP_BIOMETRIC_PROVIDER = "leitor_autorizado:LeitorExemplo"
    python main.py
    ```
 
@@ -487,4 +502,4 @@ testes configurado em `APP_TEST_DATABASE_URL`, conforme o `README`):
 | Erro em `enroll` | `ValueError` com mensagem legível (exibida ao operador, HTTP 400) |
 | Erro em `verify` | Proibido levantar por entrada malformada — retornar `matched=False` |
 | Persistência | Template como JSON, cifrado em repouso pelo sistema; apagado na anonimização |
-| Produção | Mock recusado sem `APP_ALLOW_MOCK_BIOMETRICS=true`; provider real sempre aceito |
+| Produção | Servidor web recusa simulador e exige conector configurado e homologado pela equipe |

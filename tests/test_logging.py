@@ -51,6 +51,14 @@ class JsonLogFormatterTests(unittest.TestCase):
         self.assertEqual(payload["http_status"], 200)
         self.assertEqual(payload["path"], "/x")
 
+    def test_acceptance_log_scope(self) -> None:
+        record = logging.LogRecord(ACCESS_LOGGER_NAME, logging.INFO, __file__, 1, "teste", (), None)
+        record.extra_private = "restrito"
+        record.exc_info = (ValueError, ValueError("restrito"), None)
+        result = JsonLogFormatter().format(record)
+        self.assertNotIn("restrito", result)
+        self.assertTrue(ACCESS_LOGGER_NAME.startswith(LOGGER_NAMESPACE + "."))
+
     def test_serializes_exception_info(self) -> None:
         formatter = JsonLogFormatter()
         try:

@@ -1,12 +1,18 @@
 # Implantação local (Windows) — Presença Clínica
 
+> **Limite desta versão**. A simulação só funciona em ambiente local com
+> dados fictícios. Produção exige preparação separada da base e recusa o
+> texto do simulador. Configurar uma classe de leitor ainda exige integrar
+> e homologar o canal autenticado de captura. Consulte o
+> [aceite atual](aceite-seguranca.md) e o [guia de implantação](../DEPLOY.md).
+
 Guia para subir o **Presença Clínica** localmente em **Windows**, a plataforma
 principal do projeto. Cobre instalação, configuração de ambiente, banco de dados,
 execução, criptografia em repouso (DPAPI ou envelope de software), backup/restore,
 observabilidade e os erros mais comuns.
 
 > **Containers / Linux:** este documento trata de operação **local em Windows**.
-> Para implantação com Docker/Linux (build da imagem, `docker-compose`, `env_file`),
+> Para implantação com Docker/Linux (build da imagem, `docker compose`, variáveis por serviço),
 > consulte o [`DEPLOY.md`](../DEPLOY.md) na raiz do repositório — não duplicado aqui.
 
 > **Fonte autoritativa de variáveis:** o catálogo completo de variáveis de ambiente,
@@ -193,21 +199,12 @@ PowerShell:
 - [`scripts/backup_postgres.ps1`](../scripts/backup_postgres.ps1) — gera um dump SQL
   puro (`pg_dump --file`) em `backups\postgresql-<timestamp>\`.
 - [`scripts/restore_postgres.ps1`](../scripts/restore_postgres.ps1) — restaura com
-  `psql` e `ON_ERROR_STOP=1` (interrompe em erro, mas pode deixar o destino parcial). Use
-  `-CreateTarget` para validar em um banco descartável — **nunca por cima do banco
-  de produção**.
+  `psql` em transação única. Injete `PRESENCA_RESTORE_URL` pelo ambiente.
+  Use `-CreateTarget` para criar um banco de ensaio novo.
 
-> Se a restauração falhar, o banco de destino pode estar parcialmente restaurado.
-> Não o coloque em operação: refaça a recuperação em destino preparado e valide
-> o resultado. `ON_ERROR_STOP` não envolve todo o dump em uma transação.
-
-
-Backup rápido:
-
-```powershell
-$env:PRESENCA_DATABASE_URL = "postgresql://user:senha@localhost:5432/presenca_clinica"
-.\scripts\backup_postgres.ps1
-```
+O backup requer Python e `PRESENCA_DATABASE_URL` no processo da tarefa.
+Tanto a origem quanto o destino exigem `sslmode=verify-full` em produção
+ou fora do loopback. Use uma pasta com ACL privada.
 
 > **O dump cobre SOMENTE o banco PostgreSQL.** Ele **não inclui** a chave
 > (`APP_SECRET_KEY` / `data\app_secret.key`), o contexto/escopo DPAPI, nem o
@@ -300,7 +297,7 @@ Antes de colocar em uso, valide também a integridade da trilha de auditoria
 | Sintoma | Causa provável | Correção |
 |---------|----------------|----------|
 | Aplicação recusa subir com `DataProtectionError` mencionando DPAPI | `APP_ENCRYPTION_BACKEND=dpapi` forçado fora do Windows | Use `software` (ou deixe `auto`) — em Linux/Mac o envelope AES-256-GCM cifra os campos com `APP_SECRET_KEY`. |
-| Aplicação recusa subir com `DataProtectionError` mencionando `APP_ALLOW_PLAINTEXT_AT_REST` | `APP_ENCRYPT_DATA_AT_REST=false` com `APP_ENV=production` | Reative a cifra (default) ou, se a infra cifra por fora (TDE/disco), aceite formalmente com `APP_ALLOW_PLAINTEXT_AT_REST=true`. |
+| Aplicação recusa subir com `DataProtectionError` mencionando `APP_ALLOW_PLAINTEXT_AT_REST` | `APP_ENCRYPT_DATA_AT_REST=false` com `APP_ENV=production` | Reative a cifra e deixe `APP_ALLOW_PLAINTEXT_AT_REST=false`. |
 | Aplicação recusa subir: `APP_REQUIRE_HTTPS=true exige APP_PUBLIC_BASE_URL definida` | HTTPS exigido sem URL canônica | Defina `APP_PUBLIC_BASE_URL = "https://host[:porta]"` (sem path/query/fragment). |
 | Aplicação recusa subir mencionando `APP_TLS_CERTFILE`/`APP_TLS_KEYFILE` | Tentativa de TLS direto no Waitress | Remova essas variáveis; termine TLS no proxy reverso. |
 | Em production, sessões não são assinadas / login não persiste | `APP_SECRET_KEY` vazia em production (falha segura) | Defina `APP_SECRET_KEY` com um hex forte (`secrets.token_hex(32)`). |

@@ -3,6 +3,8 @@
 .editorconfig text eol=lf
 docs/terceiros/licencas/** -text -whitespace
 *.pdf binary
+*.mp4 binary
+*.png binary
 *.sh text eol=lf
 Dockerfile text eol=lf
 .dockerignore text eol=lf

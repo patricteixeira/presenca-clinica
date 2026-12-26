@@ -29,9 +29,8 @@ from app.services.data_protection import DataProtector
 from app.services.patient_service import PatientService
 from app.services.rate_limiter import InMemoryRateLimiter
 from app.web import PresencaClinicaWebApp
+from tests.photo_helpers import PHOTO_DATA_URL
 from tests.postgres_helpers import drop_test_schema, require_postgres_url
-
-PHOTO_DATA_URL = "data:image/jpeg;base64,/9j/2Q=="
 
 
 class WebFlowTests(unittest.TestCase):
@@ -214,19 +213,18 @@ class WebFlowTests(unittest.TestCase):
         """Cadastra o TOTP a partir da página /mfa/setup e confirma com um código válido."""
         _, _, body = self.request("/mfa/setup")
         csrf_token = self.hidden_value_from_body(body, "csrf_token")
-        secret = self.hidden_value_from_body(body, "secret")
-        backup_codes = self.hidden_value_from_body(body, "backup_codes")
+        secret = re.search(r"Segredo manual: <code>([^<]+)", body).group(1)
+        proposal = self.hidden_value_from_body(body, "proposal")
         self._remembered_totp_secret = secret
-        status, headers, _ = self.request(
-            "/mfa/setup",
-            method="POST",
-            form={
-                "csrf_token": csrf_token,
-                "secret": secret,
-                "backup_codes": backup_codes,
-                "code": pyotp.TOTP(secret).now(),
-            },
-        )
+        self._recovery_codes = re.findall(r"<li><code>([^<]+)", body)
+        # Simula o cadastro no passo anterior para que o próximo login tenha um código novo.
+        from unittest.mock import patch
+
+        enrollment = int(datetime.now().timestamp()) - 30
+        form = {"csrf_token": csrf_token, "proposal": proposal, "code": pyotp.TOTP(secret).at(enrollment)}
+        with patch("app.services.two_factor.time") as clock:
+            clock.time.return_value = enrollment
+            status, headers, _ = self.request("/mfa/setup", method="POST", form=form)
         self.assertEqual(status, "303 See Other")
         self.assertEqual(headers.get("Location", ""), "/")
 
@@ -314,8 +312,491 @@ class WebFlowTests(unittest.TestCase):
             "password": password,
             "reason": reason,
         }
+        if form["scope"] == "users:manage":
+            form["code"] = self._recovery_codes.pop()
         status, _, _ = self.request("/reauth", method="POST", form=form)
         self.assertEqual(status, "303 See Other")
+
+    def _search_post(self, term, page=1, *, api=False):
+        token = self.csrf_token_from("/patients")
+        url = "/api/patients/search" if api else "/patients/search"
+        return self.request(f"{url}?page={page}", method="POST", form={"csrf_token": token, "q": term})
+
+    def test_acceptance_search_only_in_body(self) -> None:
+        self.login()
+        for path in ("/patients?q=privado", "/api/patients?q=privado", "/patients?page=2&page=3"):
+            self.assertTrue(self.request(path)[0].startswith("400 "))
+        self.assertEqual(self._search_post("Exemplo", api=True)[0], "200 OK")
+        self.assertTrue(self._search_post("x" * 121)[0].startswith("400 "))
+        self.assertTrue(self.request("/api/patients/search", method="POST", form={"q": "texto"})[0].startswith("403 "))
+
+    def test_acceptance_http_bounds(self) -> None:
+        self.login()
+        for path in ("/patients?page=1000001", "/patients/2147483648/history", "/records?page=0"):
+            self.assertTrue(self.request(path)[0].startswith("400 "))
+        _, headers, _ = self.request("/patients")
+        self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
+        self.assertEqual(headers["Cross-Origin-Opener-Policy"], "same-origin")
+        status, _, _ = self.request("/logout", method="POST", form={"csrf_token": self.csrf_token_from("/")},
+                                    extra_environ={"HTTP_SEC_FETCH_SITE": "cross-site"})
+        self.assertTrue(status.startswith("403 "))
+        status, _, _ = self.request("/logout", method="POST", form={"csrf_token": "ç"})
+        self.assertTrue(status.startswith("403 "))
+        self.assertTrue(self.request("/", method="TRACE")[0].startswith("405 "))
+
+    def test_acceptance_change_password(self) -> None:
+        self.login()
+        old_cookie = self.cookie_header
+        replacement = "  frase de QA com espaço no fim  "
+        secret = self._totp_secret_for_current_session()
+        token = self.csrf_token_from("/account")
+        form = dict(csrf_token=token, current_password="SenhaSuperSegura123", new_password=replacement, code="invalido")
+        status, _, body = self.request("/account/password", method="POST", form=form)
+        self.assertTrue(status.startswith("403 "))
+        self.assertNotIn(replacement, body)
+        # O tempo gasto na verificação da senha não pode mudar a janela simulada do teste.
+        from unittest.mock import patch
+
+        instant = int(datetime.now().timestamp())
+        form["code"] = pyotp.TOTP(secret).at(instant)
+        with patch("app.services.two_factor.time") as clock:
+            clock.time.return_value = instant
+            status, headers, _ = self.request("/account/password", method="POST", form=form)
+        self.assertEqual(status, "303 See Other")
+        self.assertIn("Clear-Site-Data", headers)
+        self.cookie_header = old_cookie
+        self.assertEqual(self.request("/")[1]["Location"], "/login")
+        user = self.auth_service.get_user_by_username("admin.test")
+        self.assertTrue(self.auth_service.verify_user_password(user, replacement))
+        self.assertFalse(self.auth_service.verify_user_password(user, replacement.strip()))
+
+    def test_acceptance_account_rejects_wrong_password_and_foreign_id(self) -> None:
+        self.login()
+        form = dict(csrf_token=self.csrf_token_from("/"), current_password="errada", new_password="senha temporária de QA",
+                    code="invalido")
+        self.assertTrue(self.request("/account/password", method="POST", form={**form, "user_id": "42"})[0].startswith("400 "))
+        self.assertTrue(self.request("/account/password", method="POST", form=form)[0].startswith("403 "))
+        self.assertEqual(self.request("/")[0], "200 OK")
+
+    def test_acceptance_admin_reauth_needs_second_factor(self) -> None:
+        self.login()
+        form = dict(csrf_token=self.csrf_token_from("/"), scope="users:manage", next="/users",
+                    password="SenhaSuperSegura123", reason="Verificação do cadastro")
+        status, _, _ = self.request("/reauth", method="POST", form=form)
+        self.assertIn(status, {"403 Forbidden", "401 Unauthorized"})
+        self.assertTrue(self.request("/users")[1]["Location"].startswith("/reauth"))
+
+    def test_acceptance_admin_can_end_sessions(self) -> None:
+        self.login()
+        user = self.auth_service.create_user(username="operador.qa", password="Frase privada de teste 82", role="recepcao")
+        token, _ = self.auth_service.create_session(user=user)
+        self.reauth("/users")
+        form = {"csrf_token": self.csrf_token_from("/users"), "user_id": str(user.id)}
+        self.assertEqual(self.request("/users/revoke-sessions", method="POST", form=form)[0], "303 See Other")
+        self.assertIsNone(self.auth_service.get_authenticated_session(token))
+        form["user_id"] = "all"
+        self.assertEqual(self.request("/users/revoke-sessions", method="POST", form=form)[0], "303 See Other")
+        self.assertEqual(self.request("/")[1]["Location"], "/login")
+
+    def test_acceptance_logout_clears_client(self) -> None:
+        self.login()
+        _, _, body = self.request("/")
+        self.assertIn('/account', body)
+        self.assertIn('session-cleanup.js', body)
+        _, headers, _ = self.request("/logout", method="POST", form={"csrf_token": self.csrf_token_from("/")})
+        self.assertIn('"storage"', headers["Clear-Site-Data"])
+
+    def test_acceptance_biometric_lockout_by_patient(self) -> None:
+        self.login()
+        patient = self.patient_service.create_patient(full_name="Pessoa Teste", document_id="QA330", birth_date="",
+                                                      phone="", notes="", biometric_sample="simulada")
+        form = dict(csrf_token=self.csrf_token_from("/attendance"), patient_id=str(patient.id), biometric_sample="invalida")
+        for _ in range(3):
+            self.request("/attendance", method="POST", form=form)
+        form["biometric_sample"] = "simulada"
+        status, _, _ = self.request("/attendance", method="POST", form=form, remote_addr="127.0.0.2")
+        self.assertTrue(status.startswith("429 "))
+        self.assertEqual(self.attendance_service.count_records(), 0)
+
+    def test_l3_access_log_records_permissions(self) -> None:
+        from unittest.mock import patch
+        self.login()
+        with patch("app.factory.APP_ENABLE_ACCESS_LOGS", True), self.assertLogs("presenca_clinica.access", "INFO") as log:
+            self.request("/patients")
+        self.assertEqual(log.records[-1].permissions, {"patients:view": True})
+        self.assertEqual(log.records[-1].outcome, "success")
+
+    def test_l3_busy_and_fallback(self) -> None:
+        from unittest.mock import patch
+        from psycopg_pool import PoolTimeout
+        with patch.object(self.auth_service, "get_authenticated_session", side_effect=PoolTimeout()):
+            status, headers, _ = self.request("/login")
+            self.assertTrue(status.startswith("503"))
+            self.assertIn("Retry-After", headers)
+        with patch("app.factory.render_template", side_effect=RuntimeError("interno")):
+            with patch.object(self.auth_service, "get_authenticated_session", side_effect=RuntimeError("interno")):
+                status, _, body = self.request("/login")
+        self.assertTrue(status.startswith("500"))
+        self.assertNotIn("interno", body)
+
+    def test_l3_production_approvers_are_designated(self) -> None:
+        import os
+        from unittest.mock import patch
+        self.login()
+        self.reauth("/users")
+        admin = self.auth_service.get_user_by_username("admin.test")
+        target = self.auth_service.create_user(username="alvo.qa", role="auditoria", password="Conta de teste auxiliar")
+        payload = dict(csrf_token=self.csrf_token_from("/users"), user_id=str(target.id), identity_checked="on")
+        with patch("app.blueprints.admin.APP_ENV", "production"), patch.dict(os.environ, APP_APPROVER_IDS=""):
+            self.assertTrue(self.request("/users/reset-mfa", method="POST", form=payload)[0].startswith("403"))
+        with patch("app.blueprints.admin.APP_ENV", "production"), patch.dict(os.environ, APP_APPROVER_IDS=f"{admin.id},99"):
+            self.assertIn("pending_approval", self.request("/users/reset-mfa", method="POST", form=payload)[1]["Location"])
+
+    def test_l3_http_lengths(self) -> None:
+        from werkzeug.test import Client
+        client = Client(self.app)
+        for route in ("/login", "/health", "/static/browser-check.js"):
+            response = client.get(route)
+            self.assertEqual(int(response.headers["Content-Length"]), len(response.data))
+            self.assertEqual(client.head(route).data, b"")
+            self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin")
+            response.close()
+
+    def test_l3_strict_form_encoding(self) -> None:
+        from werkzeug.test import Client
+        client = Client(self.app)
+        for malformed in ("%", "%FX", "%FF"):
+            self.assertEqual(client.get("/login?x=" + malformed).status_code, 400)
+            result = client.post("/login", data="x=" + malformed, content_type="application/x-www-form-urlencoded")
+            self.assertEqual(result.status_code, 400)
+        self.assertEqual(client.get("/login?x=%25FF").status_code, 200)
+
+    def test_controls_failed_login_does_not_echo_account(self) -> None:
+        for name in ("admin.test", "ausente.qa"):
+            token = self.csrf_token_from("/login")
+            result = self.request("/login", method="POST",
+                                  form=dict(username=name, password="inválida", csrf_token=token))
+            self.assertTrue(result[0].startswith("401"))
+            self.assertNotIn(name, result[2])
+            self.assertIn("Credenciais inválidas", result[2])
+
+    def test_controls_history_and_attendance_use_minimal_fields(self) -> None:
+        from unittest.mock import patch
+        person = self.patient_service.create_patient(full_name="Revisão Local", document_id="DEMO-500",
+                                                     medical_record="PR-500", birth_date="", phone="", notes="",
+                                                     biometric_sample="demo")
+        self.login()
+        repo = self.patient_service.repository
+        with patch.object(repo, "_decrypt_field", wraps=repo._decrypt_field) as decrypt:
+            self.assertEqual(self.request(f"/patients/{person.id}/history")[0], "200 OK")
+            self.assertEqual(self.request(f"/patients/{person.id}/frequency-sheet")[0], "200 OK")
+        self.assertTrue({"notes", "biometric_template"}.isdisjoint(call.args[0] for call in decrypt.call_args_list))
+        repo = self.attendance_service.patient_repository
+        with patch.object(repo, "_decrypt_field", wraps=repo._decrypt_field) as decrypt:
+            self.attendance_service.register_attendance(patient_id=person.id, biometric_sample="demo")
+        fields = {call.args[0] for call in decrypt.call_args_list}
+        self.assertEqual(fields, {"full_name", "document_id", "medical_record", "biometric_template"})
+
+    def test_controls_backpressure_keeps_reads_available(self) -> None:
+        from unittest.mock import patch
+        self.login()
+        slots = self.app._flask_app.extensions["request_capacity"]
+        for _ in range(2):
+            self.assertTrue(slots.reserve("127.0.0.1"))
+        self.assertEqual(self.request("/")[0], "200 OK")
+        self.assertTrue(self.request("/attendance", method="POST")[0].startswith("503"))
+        slots.release("127.0.0.1")
+        with patch.object(self.auth_service, "get_authenticated_session", side_effect=RuntimeError):
+            self.assertTrue(self.request("/attendance", method="POST")[0].startswith("500"))
+        self.assertTrue(slots.reserve("127.0.0.1"))
+
+    def test_controls_admin_rechecks_device_on_each_request(self) -> None:
+        from unittest.mock import patch
+        with patch("app.factory.APP_ENV", "production"):
+            with patch("app.factory.terminal.compliant", return_value=True):
+                self.login()
+            self.assertTrue(self.request("/users")[0].startswith("403"))
+            self.assertTrue(self.request("/audit")[0].startswith("403"))
+            self.assertTrue(self.request("/users/revoke-sessions", method="POST")[0].startswith("403"))
+
+    def test_controls_admin_scope_requires_live_attestation(self) -> None:
+        import os
+        import time
+        from unittest.mock import patch
+        file = self.base_path / "posture.json"
+        actor = self.auth_service.get_user_by_username("admin.test")
+        fingerprint = "a" * 64
+        report = dict(checked_at=int(time.time()), user_id=actor.id, managed=True, patched=True, encrypted=True)
+        file.write_text(json.dumps({fingerprint: report}))
+        with patch.dict(os.environ, APP_DEVICE_POLICY_FILE=str(file)), patch("app.factory.APP_ENV", "production"), \
+                patch("app.factory.terminal.certificate_id", return_value=fingerprint):
+            self.login()
+            self.assertEqual(self.request("/patients")[0], "200 OK")
+            file.write_text("{}")
+            self.assertTrue(self.request("/patients")[0].startswith("403"))
+            self.assertTrue(self.request("/users")[0].startswith("403"))
+            self.assertTrue(self.request("/patients/remove", method="POST")[0].startswith("403"))
+
+    def test_controls_concurrency_preserves_capacity_for_reads(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        from unittest.mock import patch
+        from werkzeug.test import Client
+        queued = Barrier(3, timeout=15)
+        done = Event()
+
+        def pending():
+            queued.wait()
+            done.wait(timeout=15)
+            return "ok"
+
+        def simulate():
+            return Client(self.app).post("/login", data={"username": "ficticio"}).status_code
+
+        endpoint = next(key for key in self.app._flask_app.view_functions if key.endswith(".login_post"))
+        with patch.dict(self.app._flask_app.view_functions, {endpoint: pending}), ThreadPoolExecutor(2) as workers:
+            tasks = [workers.submit(simulate) for _ in range(2)]
+            queued.wait()
+            refused = simulate()
+            read = Client(self.app).get("/health").status_code
+            done.set()
+        self.assertEqual(refused, 503)
+        self.assertEqual(read, 200)
+        self.assertEqual([task.result() for task in tasks], [200, 200])
+        self.assertEqual(Client(self.app).get("/login").status_code, 200)
+
+    def test_controls_transient_secrets_not_in_repr(self) -> None:
+        from app.services.auth_mfa_repository import MfaState
+        from app.services.biometric import BiometricTemplate
+        patient = self.patient_service.create_patient(full_name="Registro Sintético", document_id="DEMO-601",
+                                                      medical_record="PR-601", birth_date="", phone="", notes="",
+                                                      biometric_sample="amostra")
+        user = self.auth_service.get_user_by_username("admin.test")
+        _, session = self.auth_service.create_session(user=user)
+        self.assertNotIn(session.csrf_token, repr(session))
+        self.assertNotIn(user.username, repr(user))
+        self.assertNotIn(patient.full_name, repr(patient))
+        self.assertNotIn("privado", repr(MfaState(1, "privado", True, "", ())))
+        self.assertNotIn("privado", repr(BiometricTemplate("qa", "qa", 1, "", "privado", "")))
+
+    def test_controls_clock_unavailability_fails_closed(self) -> None:
+        from app.services.two_factor import ClockUnavailable
+        from unittest.mock import patch
+        with patch.object(self.auth_service, "get_authenticated_session", side_effect=ClockUnavailable("interno")):
+            status, headers, body = self.request("/mfa")
+        self.assertTrue(status.startswith("503"))
+        self.assertIn("Retry-After", headers)
+        self.assertNotIn("interno", body)
+
+    def test_l3_browser_contract(self) -> None:
+        from app.web_security import build_session_cookie
+        with self.assertRaises(ValueError):
+            build_session_cookie("a" * 4096, is_secure_request=True)
+        _, headers, body = self.request("/login")
+        policy = headers["Content-Security-Policy"]
+        nonce = re.search(r"script-src 'nonce-([\w-]{32})'", policy).group(1)
+        self.assertIn("report-uri /csp-report", policy)
+        self.assertIn(f'nonce="{nonce}"', body)
+        self.assertIn("<noscript>", body)
+        self.assertNotIn(nonce, self.request("/login")[1]["Content-Security-Policy"])
+        self.assertEqual(self.request("/static/browser-check.js")[0], "200 OK")
+
+    def test_l3_http_scope(self) -> None:
+        self.assertTrue(self.request("/login", method="OPTIONS")[0].startswith("405"))
+        self.assertTrue(self.request("/static/app.css")[0].startswith("404"))
+        self.assertTrue(self.request("/login?" + "&".join(f"x{i}=" + "z"*500 for i in range(5)))[0].startswith("400"))
+        self.login()
+        self.assertTrue(self.request("/api/records?callback=test")[0].startswith("400"))
+
+    def test_l3_report_is_bounded_and_anonymous(self) -> None:
+        from werkzeug.test import Client
+        client = Client(self.app)
+        for data, status in ((b'{"csp-report":{"blocked-uri":"teste"}}', 204), (b"{}", 400),
+                             (b"X" * 4097, 413), (b'{"csp-report":{},"csp-report":{}}', 400)):
+            response = client.post("/csp-report", data=data, content_type="application/csp-report")
+            self.assertEqual(response.status_code, status)
+            self.assertNotIn(b"blocked-uri", response.data)
+
+    def test_l3_context_revokes_session_and_notifies(self) -> None:
+        self.login()
+        _, headers, _ = self.request("/", extra_environ={"HTTP_USER_AGENT": "outro navegador"})
+        self.assertEqual(headers.get("Location"), "/login")
+        self.assertEqual(self.request("/")[1].get("Location"), "/login")
+        self.login()
+        self.assertIn("contexto", self.request("/account")[2].lower())
+
+    def test_l3_admin_cannot_choose_password(self) -> None:
+        self.login()
+        self.reauth("/users")
+        user = self.auth_service.get_user_by_username("admin.test")
+        self.assertNotIn('name="new_password"', self.request("/users")[2])
+        with self.assertRaises(ValueError):
+            self.auth_service.update_user(user.id, role=user.role, is_active=True, new_password="Outra senha longa de QA")
+        data = dict(csrf_token=self.csrf_token_from("/users"), role=user.role, user_id=str(user.id),
+                    is_active="on", new_password="Outra senha longa de QA")
+        self.assertTrue(self.request("/users/update", form=data, method="POST")[0].startswith("400"))
+
+    def test_l3_recovery_requires_both_factors_and_consumes_grant(self) -> None:
+        password = "Conta fictícia de ensaio"
+        target = self.auth_service.create_user(username="conta.qa", role="auditoria", password=password)
+        self.login(username=target.username, password=password)
+        secret, backup, cookie = self._remembered_totp_secret, self._recovery_codes[0], self.cookie_header
+        self.cookie_header = ""
+        self.login()
+        self.reauth("/users")
+        self.assertIn("Autorizar recuperação de senha", self.request("/users")[2])
+        data = dict(csrf_token=self.csrf_token_from("/users"), user_id=str(target.id), identity_checked="on")
+        status, headers, _ = self.request("/users/request-reset", method="POST", form=data)
+        self.assertEqual(status, "303 See Other")
+        self.assertIn("reset_requested", headers["Location"])
+        self.cookie_header = ""
+        reset = dict(csrf_token=self.csrf_token_from("/recover"), username=target.username,
+                     new_password="Segunda frase de testes", code=pyotp.TOTP(secret).now(), backup_code="inválido")
+        self.assertTrue(self.request("/recover", method="POST", form=reset)[0].startswith("400"))
+        reset.update(backup_code=backup, code=pyotp.TOTP(secret).now())
+        self.assertTrue(self.request("/recover", method="POST", form=reset)[0].startswith("303"))
+        self.assertTrue(self.auth_service.verify_user_password(target, reset["new_password"]))
+        self.assertFalse(self.auth_service.verify_mfa_challenge(target, backup))
+        self.assertFalse(self.auth_service.controls.recovery_open(target.id))
+        self.cookie_header = cookie
+        self.assertEqual(self.request("/")[1].get("Location"), "/login")
+
+    def test_l3_duplicate_check_in(self) -> None:
+        patient = self.patient_service.create_patient(full_name="Ana Teste", document_id="DOC-123",
+                                                      medical_record="PR-123", birth_date="", phone="", notes="",
+                                                      biometric_sample="amostra")
+        self.login()
+        data = dict(csrf_token=self.csrf_token_from("/attendance"), patient_id=str(patient.id),
+                    biometric_sample="amostra", notes="")
+        self.assertTrue(self.request("/attendance", method="POST", form=data)[0].startswith("303"))
+        self.assertTrue(self.request("/attendance", method="POST", form=data)[0].startswith("429"))
+        self.assertEqual(self.attendance_service.count_records(), 1)
+
+    def test_l12_audit_failure_rolls_back_attendance(self):
+        from unittest.mock import patch
+        patient = self.patient_service.create_patient(full_name="Pessoa Teste", document_id="REC-1",
+                                                      birth_date="", phone="", notes="", biometric_sample="teste")
+        self.login()
+        data = dict(csrf_token=self.csrf_token_from("/attendance"), patient_id=str(patient.id),
+                    biometric_sample="teste", notes="")
+        with patch.object(self.audit_service.repository, "append_log", side_effect=RuntimeError):
+            status, _, _ = self.request("/attendance", method="POST", form=data)
+        self.assertTrue(status.startswith("5"))
+        self.assertEqual(self.attendance_service.count_records(), 0)
+        self.assertFalse(list(self.exports_dir.rglob("*.brec")))
+        status, headers, _ = self.request("/attendance", method="POST", form=data)
+        self.assertTrue(status.startswith("303"))
+        logged = next(x for x in self.audit_service.list_logs() if x.action == "attendance.recorded")
+        self.assertEqual(json.loads(logged.metadata_json)["request_id"], headers["X-Request-Id"])
+        self.assertTrue(self.audit_service.verify_chain())
+
+    def test_l12_revocation_check_never_extends_session(self):
+        from app.database import get_connection
+        self.login()
+        csrf = self.csrf_token_from("/account")
+        with get_connection(self.database_path) as db:
+            before = db.execute("SELECT last_seen_at, expires_at FROM sessions").fetchone()
+        headers = {"HTTP_X_SESSION_CHECK": csrf}
+        self.assertTrue(self.request("/session/status", extra_environ=headers)[0].startswith("204"))
+        self.assertTrue(self.request("/session/status")[0].startswith("401"))
+        with get_connection(self.database_path) as db:
+            self.assertEqual(before, db.execute("SELECT last_seen_at, expires_at FROM sessions").fetchone())
+        self.auth_service.revoke_user_sessions(self.auth_service.get_user_by_username("admin.test").id)
+        self.assertTrue(self.request("/session/status", extra_environ=headers)[0].startswith("401"))
+
+    def test_l12_recovery_grant_requires_audit(self):
+        from unittest.mock import patch
+        target = self.auth_service.create_user(username="outra.qa", role="auditoria", password="Uma frase de teste longa")
+        self.login(username=target.username, password="Uma frase de teste longa")
+        self.cookie_header = ""
+        self.login()
+        self.reauth("/users")
+        payload = dict(csrf_token=self.csrf_token_from("/users"), user_id=str(target.id), identity_checked="on")
+        with patch.object(self.audit_service.repository, "append_log", side_effect=RuntimeError):
+            self.assertTrue(self.request("/users/request-reset", method="POST", form=payload)[0].startswith("5"))
+        self.assertFalse(self.auth_service.controls.recovery_open(target.id))
+
+    def test_cis_sensitive_user_reads_are_audited(self):
+        self.login()
+        self.reauth("/users")
+        status, headers, _ = self.request("/users")
+        self.assertTrue(status.startswith("200"))
+        event = next(e for e in self.audit_service.list_logs() if e.action == "users.viewed")
+        self.assertEqual(json.loads(event.metadata_json)["request_id"], headers["X-Request-Id"])
+        self.assertNotIn("admin.test", event.metadata_json)
+
+    def test_cis_patient_write_requires_audit(self):
+        from unittest.mock import patch
+        self.login()
+        form = dict(csrf_token=self.csrf_token_from("/patients/new"), full_name="Pessoa Teste", document_id="DOC-114",
+                    medical_record="PRONT-114", birth_date="10/11/1982", phone="", notes="", biometric_sample="amostra")
+        with patch.object(self.audit_service.repository, "append_log", side_effect=RuntimeError):
+            status, _, _ = self.request("/patients/new", method="POST", form=form)
+        self.assertTrue(status.startswith("5"))
+        self.assertEqual(self.patient_service.count_patients(), 0)
+        self.assertTrue(self.request("/patients/new", method="POST", form=form)[0].startswith("303"))
+
+    def test_cis_no_unaudited_privilege_change(self):
+        from unittest.mock import patch
+        user = self.auth_service.create_user(username="usuario.qa", password="Amostra de controle 09", role=ROLE_RECEPCAO)
+        self.login()
+        self.reauth("/users")
+        form = dict(csrf_token=self.csrf_token_from("/users"), user_id=str(user.id), role="admin", is_active="on")
+        with patch.object(self.audit_service.repository, "append_log", side_effect=RuntimeError):
+            self.assertTrue(self.request("/users/update", method="POST", form=form)[0].startswith("5"))
+        self.assertEqual(self.auth_service.get_user(user.id).role, ROLE_RECEPCAO)
+
+    def test_cis_filter_content_encoding_and_body(self):
+        from werkzeug.test import Client
+        client = Client(self.app)
+        for method in ("GET", "HEAD"):
+            self.assertEqual(client.open("/health", method=method, data=b"teste").status_code, 400)
+        self.assertEqual(client.post("/login", headers={"Content-Encoding": "gzip"}).status_code, 415)
+
+    def test_l12_monitoring_is_private(self):
+        from werkzeug.test import Client
+        from unittest.mock import patch
+        import os
+        client = Client(self.app)
+        cert_id = "a" * 64
+        with patch("app.factory.APP_ENV", "production"), patch.dict(os.environ, APP_MONITOR_CERT_IDS=cert_id):
+            for path in ("/health", "/readyz", "/__flask_health"):
+                self.assertEqual(client.get(path, headers={"X-Monitor": cert_id}).status_code, 404)
+            with patch("app.factory.terminal.certificate_id", return_value=cert_id):
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.head("/readyz").status_code, 200)
+                self.assertEqual(client.get("/__flask_health").status_code, 404)
+
+    def test_l12_unavailable_database_no_cache(self):
+        from psycopg import OperationalError
+        from unittest.mock import patch
+        with patch.object(self.auth_service, "get_authenticated_session", side_effect=OperationalError("interno")):
+            status, headers, body = self.request("/login")
+        self.assertTrue(status.startswith("503"))
+        self.assertEqual(headers["Retry-After"], "5")
+        self.assertNotIn("interno", body)
+        self.assertIn("no-store", headers["Cache-Control"])
+        self.assertEqual(headers["Surrogate-Control"], "no-store")
+
+    def test_l12_enrollment_requires_same_identity_check(self):
+        from unittest.mock import patch
+        self.login()
+        self.reauth("/users")
+        data = dict(csrf_token=self.csrf_token_from("/users"), username="nova.qa", role="auditoria",
+                    password="Uma frase longa de teste", is_active="on", unit_id="")
+        with patch("app.blueprints.admin.APP_ENV", "production"):
+            self.assertTrue(self.request("/users", method="POST", form=data)[0].startswith("400"))
+            data["identity_checked"] = "on"
+            self.assertTrue(self.request("/users", method="POST", form=data)[0].startswith("303"))
+        event = next(x for x in self.audit_service.list_logs() if x.action == "user.created")
+        self.assertTrue(json.loads(event.metadata_json)["identity_checked"])
+
+    def test_l12_audit_correlates_and_resets(self):
+        from app.logging_config import get_request_id
+        self.login()
+        self.assertEqual(get_request_id(), "")
+        event = self.audit_service.list_logs()[0]
+        self.assertRegex(json.loads(event.metadata_json)["request_id"], "^[0-9a-f]{32}$")
 
     def test_health_endpoint_returns_ok_json(self) -> None:
         """Valida que o endpoint de saúde retorna JSON simples e cabeçalhos defensivos."""
@@ -325,6 +806,57 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store, max-age=0")
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         self.assertEqual(json.loads(body), {"status": "ok"})
+
+    def test_acceptance_no_manual_biometrics_in_production(self) -> None:
+        from unittest.mock import patch
+        with patch("app.factory.APP_ENV", "production"), patch("app.factory.terminal.compliant", return_value=True):
+            self.login()
+            token = self.csrf_token_from("/attendance")
+            form = dict(csrf_token=token, patient_id="1", biometric_sample="amostra-simulada")
+            for path in ("/attendance", "/patients/new"):
+                self.assertNotIn('name="biometric_sample"', self.request(path)[2])
+                self.assertTrue(self.request(path, method="POST", form=form)[0].startswith("403 "))
+
+    def test_acceptance_rejects_unknown_unit(self) -> None:
+        self.login()
+        csrf = self.csrf_token_from("/patients/new")
+        for unit_id in ("inexistente", "2147483648", "99991"):
+            form = dict(csrf_token=csrf, full_name="Teste local", document_id="LOCAL-937", biometric_sample="sintetica",
+                        unit_id=unit_id)
+            self.assertTrue(self.request("/patients/new", method="POST", form=form)[0].startswith("400 "))
+        self.assertEqual(self.patient_service.count_patients(), 0)
+
+    def test_acceptance_clinical_read_audited(self) -> None:
+        self.login()
+        token = self.csrf_token_from("/patients")
+        form = dict(csrf_token=token, q="restrito")
+        self.assertEqual(self.request("/patients/search", method="POST", form=form)[0], "200 OK")
+        event = self.audit_service.list_logs(limit=1)[0]
+        self.assertEqual(event.action, "clinical.read")
+        self.assertEqual(event.route, "/patients/search")
+        self.assertNotIn("restrito", str(event))
+
+    def test_acceptance_unexpected_error_private(self) -> None:
+        from unittest.mock import patch
+        with patch("app.blueprints.public.check_database_available", side_effect=RuntimeError("privado")):
+            with self.assertLogs("presenca_clinica.app", level="ERROR") as captured:
+                status, _, body = self.request("/readyz")
+        self.assertTrue(status.startswith("500 "))
+        self.assertNotIn("privado", body + str(captured.output))
+
+    def test_acceptance_status_no_provider_detail(self) -> None:
+        from unittest.mock import patch
+        with patch("app.blueprints.public.probe_biometric_provider", return_value=("indisponivel", "interno")):
+            _, _, body = self.request("/readyz", include_cookies=False)
+        self.assertNotIn("interno", body)
+        self.assertEqual(json.loads(body)["checks"]["biometric_reader"], "indisponivel")
+
+    def test_acceptance_access_source(self) -> None:
+        from unittest.mock import patch
+        with patch("app.factory.APP_ENABLE_ACCESS_LOGS", True), self.assertLogs("presenca_clinica.access", "INFO") as log:
+            self.request("/health", include_cookies=False)
+        self.assertNotIn("source", vars(log.records[0]))
+        self.assertTrue(log.records[0].source_hash)
 
     def test_readiness_endpoint_reports_ready_when_database_reachable(self) -> None:
         """`/readyz` confirma dependências: 200 com checks.database=true quando o banco responde."""
@@ -372,6 +904,25 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(record.path, "/health")
         self.assertEqual(record.http_status, 200)
         self.assertTrue(getattr(record, "request_id", ""))
+
+    def test_access_log_does_not_copy_client_path(self) -> None:
+        from unittest.mock import patch
+
+        with patch("app.factory.APP_ENABLE_ACCESS_LOGS", True), self.assertLogs("presenca_clinica.access", level="INFO") as log:
+            self.request("/identificador-privado?q=campo-privado", include_cookies=False)
+        self.assertNotIn("privado", log.records[0].path)
+        self.assertNotIn("privado", log.records[0].getMessage())
+
+    def test_mfa_setup_honors_lockout(self) -> None:
+        from unittest.mock import patch
+
+        self._password_login_only()
+        _, _, body = self.request("/mfa/setup")
+        form = {key: self.hidden_value_from_body(body, key) for key in ("csrf_token", "proposal")}
+        form["code"] = "invalido"
+        with patch("app.services.auth_service.AuthService.get_mfa_locked_until", return_value="locked"):
+            status, _, _ = self.request("/mfa/setup", method="POST", form=form)
+        self.assertTrue(status.startswith("429 "))
 
     def test_access_log_silent_when_disabled(self) -> None:
         """Sem a flag (default), o access log não é emitido."""
@@ -465,6 +1016,51 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(status, "303 See Other")
         return headers.get("Location", "")
 
+    def test_rejects_oversized_and_repeated_form_fields(self) -> None:
+        from app.config import MAX_FORM_BYTES
+
+        status, _, _ = self.request("/login", method="POST", form={"username": "x" * MAX_FORM_BYTES})
+        self.assertTrue(status.startswith("413 "))
+        status, _, _ = self.request("/login", method="POST", form={"username": ["a", "b"]},
+                                    extra_environ={"wsgi.input": io.BytesIO(b"username=a&username=b"), "CONTENT_LENGTH": "21"})
+        self.assertTrue(status.startswith("400 "))
+
+    def test_mfa_setup_proposal_is_bound_to_pending_session(self) -> None:
+        self._password_login_only()
+        proposal = self.hidden_value_from("/mfa/setup", "proposal")
+        self.cookie_header = ""
+        self._password_login_only()
+        token = self.csrf_token_from("/mfa/setup")
+        status, _, body = self.request("/mfa/setup", method="POST", form={
+            "csrf_token": token, "proposal": proposal, "code": "123456",
+        })
+        self.assertNotIn("Segredo manual", body)
+        self.assertEqual(status, "400 Bad Request")
+        self.assertEqual(self.request("/")[1]["Location"], "/mfa/setup")
+
+    def test_mfa_setup_proposal_expires(self) -> None:
+        from unittest.mock import patch
+
+        self._password_login_only()
+        with patch("itsdangerous.timed.TimestampSigner.get_timestamp", return_value=1):
+            proposal = self.hidden_value_from("/mfa/setup", "proposal")
+        token = self.csrf_token_from("/mfa/setup")
+        status, _, body = self.request("/mfa/setup", method="POST", form={
+            "csrf_token": token, "proposal": proposal, "code": "invalido",
+        })
+        self.assertEqual(status, "400 Bad Request")
+        self.assertNotIn("Segredo manual", body)
+
+    def test_mfa_rotates_cookie_and_csrf(self) -> None:
+        self._password_login_only()
+        before = self.cookie_header
+        csrf = self.csrf_token_from("/mfa/setup")
+        self._enroll_mfa()
+        self.assertNotEqual(before, self.cookie_header)
+        self.assertNotEqual(csrf, self.csrf_token_from("/"))
+        self.cookie_header = before
+        self.assertEqual(self.request("/")[1]["Location"], "/login")
+
     def test_password_login_creates_pending_session_routed_to_mfa_setup(self) -> None:
         """Senha correta sem MFA cadastrado leva a /mfa/setup, não ao painel."""
         location = self._password_login_only()
@@ -479,16 +1075,14 @@ class WebFlowTests(unittest.TestCase):
         self._password_login_only()
         _, _, body = self.request("/mfa/setup")
         csrf_token = self.hidden_value_from_body(body, "csrf_token")
-        secret = self.hidden_value_from_body(body, "secret")
-        backup_codes = self.hidden_value_from_body(body, "backup_codes")
+        proposal = self.hidden_value_from_body(body, "proposal")
         status, _, body = self.request(
             "/mfa/setup",
             method="POST",
             form={
                 "csrf_token": csrf_token,
-                "secret": secret,
-                "backup_codes": backup_codes,
-                "code": "000000",
+                "proposal": proposal,
+                "code": "invalido",
             },
         )
         self.assertEqual(status, "400 Bad Request")
@@ -529,7 +1123,7 @@ class WebFlowTests(unittest.TestCase):
         status, _, body = self.request(
             "/mfa",
             method="POST",
-            form={"csrf_token": csrf_token, "code": "000000"},
+            form={"csrf_token": csrf_token, "code": "invalido"},
         )
         self.assertEqual(status, "401 Unauthorized")
         self.assertIn("inválido", body)
@@ -540,16 +1134,15 @@ class WebFlowTests(unittest.TestCase):
         self._password_login_only()
         _, _, body = self.request("/mfa/setup")
         csrf_token = self.hidden_value_from_body(body, "csrf_token")
-        secret = self.hidden_value_from_body(body, "secret")
-        backup_codes_field = self.hidden_value_from_body(body, "backup_codes")
-        first_backup = backup_codes_field.split(" ")[0]
+        secret = re.search(r"Segredo manual: <code>([^<]+)", body).group(1)
+        proposal = self.hidden_value_from_body(body, "proposal")
+        first_backup = re.search(r"<li><code>([^<]+)", body).group(1)
         status, _, _ = self.request(
             "/mfa/setup",
             method="POST",
             form={
                 "csrf_token": csrf_token,
-                "secret": secret,
-                "backup_codes": backup_codes_field,
+                "proposal": proposal,
                 "code": pyotp.TOTP(secret).now(),
             },
         )
@@ -934,9 +1527,9 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn('/assets/presenca-clinica.svg', body)
         self.assertIn('/assets/app.css', body)
         self.assertNotIn("<style>", body)
-        self.assertEqual(
+        self.assertRegex(
             headers["Content-Security-Policy"],
-            "default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'",
+            r"default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; object-src 'none'; script-src 'nonce-[A-Za-z0-9_-]{32}'; style-src 'self'; report-uri /csp-report",
         )
         self.assertEqual(headers["Permissions-Policy"], "geolocation=(), camera=(), microphone=()")
 
@@ -973,6 +1566,11 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(headers["Content-Type"], "text/css; charset=utf-8")
         self.assertIn(".brand-copy strong", body)
         self.assertIn(".history-filter-grid", body)
+        self.assertIn(".lookup-input", body)
+        self.assertIn(".workstation", body)
+        self.assertIn(".person-links", body)
+        self.assertIn(".fields", body)
+        self.assertIn(":focus-visible", body)
         self.assertIn(".procedure-widget", body)
         self.assertIn("aspect-ratio: 3 / 4", body)
         self.assertIn("width: min(100%, 220px)", body)
@@ -1081,17 +1679,17 @@ class WebFlowTests(unittest.TestCase):
         )
         self.login()
 
-        status, _, body = self.request("/patients?q=CPF-BUSCA-WEB-02")
+        status, _, body = self._search_post("CPF-BUSCA-WEB-02")
         self.assertEqual(status, "200 OK")
         self.assertIn("Paciente Busca Web 02", body)
         self.assertNotIn("Paciente Busca Web 01", body)
 
-        status, _, body = self.request("/patients?q=PRONT-BUSCA-WEB-01")
+        status, _, body = self._search_post("PRONT-BUSCA-WEB-01")
         self.assertEqual(status, "200 OK")
         self.assertIn("Paciente Busca Web 01", body)
         self.assertNotIn("Paciente Busca Web 02", body)
 
-        status, _, body = self.request("/patients?q=Web%2002")
+        status, _, body = self._search_post("Web 02")
         self.assertEqual(status, "200 OK")
         self.assertIn("Paciente Busca Web 02", body)
         self.assertNotIn("Paciente Busca Web 01", body)
@@ -1723,6 +2321,7 @@ class WebFlowTests(unittest.TestCase):
         )
         self.assertEqual(status, "400 Bad Request")
         self.assertIn("Paciente inválido para registrar a presença.", body)
+        self.assertNotIn("token-fixo", body)
 
     def test_missing_receipt_download_returns_not_found(self) -> None:
         """Valida que comprovante ausente retorna erro 404 controlado."""
@@ -1807,8 +2406,8 @@ class WebFlowTests(unittest.TestCase):
         self.assertEqual(status, "404 Not Found")
         self.assertIn("Comprovante indisponivel para leitura segura.", body)
 
-    def test_attendance_page_lists_patients_beyond_first_50_with_biometrics(self) -> None:
-        """Valida que a página de presença enxerga pacientes biométricos alem da primeira página."""
+    def test_flow_finds_patient_beyond_first_50_without_loading_all(self) -> None:
+        """A busca deve encontrar inclusive o último cadastro sem enviar todos ao navegador."""
         for index in range(55):
             self.patient_service.create_patient(
                 full_name=f"Paciente Apto {index:02d}",
@@ -1822,7 +2421,15 @@ class WebFlowTests(unittest.TestCase):
         self.login()
         status, _, body = self.request("/attendance")
         self.assertEqual(status, "200 OK")
-        self.assertIn("Paciente Apto 54", body)
+        self.assertNotIn("Paciente Apto", body)
+        self.assertNotIn('name="patient_id"', body)
+        self.assertIn('action="/patients/search"', body)
+        self.assertNotIn("Paciente Apto", self.request("/attendance?status=recorded")[2])
+        status, _, result = self._search_post("Paciente Apto 54")
+        self.assertEqual(status, "200 OK")
+        self.assertIn("Paciente Apto 54", result)
+        self.assertIn('href="/patients/55/attendance"', result)
+        self.assertNotIn("Paciente Apto 53", result)
 
     def test_global_source_rate_limit_blocks_requests_before_auth(self) -> None:
         """Valida que excesso por origem recebe 429 antes de autenticação."""
@@ -2009,7 +2616,7 @@ class WebFlowTests(unittest.TestCase):
                 "user_id": str(created.id),
                 "role": ROLE_AUDITORIA,
                 "is_active": "on",
-                "new_password": "SenhaRotacionadaMuitoForte123",
+                "new_password": "",
             },
         )
         self.assertEqual(status, "303 See Other")
@@ -2031,12 +2638,12 @@ class WebFlowTests(unittest.TestCase):
         self.cookie_header = ""
         self.login(
             username="operador.turno1",
-            password="SenhaRotacionadaMuitoForte123",
+            password="SenhaInicialMuitoForte123",
         )
         self.reauth(
             "/audit",
             username="operador.turno1",
-            password="SenhaRotacionadaMuitoForte123",
+            password="SenhaInicialMuitoForte123",
         )
         status, _, body = self.request("/audit")
         self.assertEqual(status, "200 OK")
@@ -2141,8 +2748,8 @@ class WebFlowTests(unittest.TestCase):
             "/",
             "/records",
             f"/records?record={record_b.id}",
-            "/attendance",
-            f"/attendance?receipt={record_b.id}",
+            f"/patients/{patient_a.id}/attendance",
+            f"/attendance?receipt={record_a.id}",
         )
         for path in scoped_paths:
             status, _, body = self.request(path)
@@ -2151,6 +2758,11 @@ class WebFlowTests(unittest.TestCase):
             self.assertNotIn("Paciente Unidade B", body)
             self.assertNotIn("Atendimento unidade B", body)
 
+        for path in ("/attendance", f"/attendance?receipt={record_b.id}"):
+            self.assertNotIn("Paciente Unidade B", self.request(path)[2])
+        status, _, body = self.request(f"/patients/{patient_b.id}/attendance")
+        self.assertTrue(status.startswith("404"))
+        self.assertNotIn("Paciente Unidade B", body)
         status, _, body = self.request(f"/patients/{patient_b.id}/frequency-sheet")
         self.assertEqual(status, "403 Forbidden")
         self.assertNotIn("Unidade B", body)
@@ -2196,9 +2808,107 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("confirm(", script)
         self.assertIn("data-confirm", script)
 
-    def test_attendance_dropdown_masks_document_and_medical_record(self) -> None:
-        """O dropdown de pacientes da presença mascara CPF e prontuário como o resto da UI."""
+    def test_flow_required_capture_and_optional_update(self):
+        self.login()
         self.patient_service.create_patient(
+            full_name="Pessoa Teste", document_id="DEMO-128", biometric_sample="primeira", birth_date="", phone="", notes=""
+        )
+        for path in ("/patients/new", "/patients/new?edit=1"):
+            body = self.request(path)[2]
+            self.assertRegex(body, r'name="full_name"[^>]* required')
+            self.assertRegex(body, r'name="document_id"[^>]* required')
+            sample = re.search(r'<input [^>]*name="biometric_sample"[^>]*>', body).group()
+            self.assertEqual(" required" in sample, not path.endswith("=1"))
+            self.assertNotIn("primeira", body)
+
+    def test_flow_inactive_patient_unavailable_for_confirmation(self):
+        self.login()
+        patient = self.patient_service.create_patient(
+            full_name="Pessoa Teste", document_id="DEMO-129", biometric_sample="primeira", birth_date="", phone="", notes=""
+        )
+        self.patient_service.remove_patient_from_system(patient.id)
+        for patient_id in (patient.id, 99999):
+            status, _, body = self.request(f"/patients/{patient_id}/attendance")
+            self.assertTrue(status.startswith("404"))
+            self.assertNotIn("Pessoa Teste", body)
+            self.assertNotIn('name="biometric_sample"', body)
+        self.assertEqual(self.attendance_service.count_records(), 0)
+
+    def test_flow_production_selection_has_no_manual_capture(self):
+        from unittest.mock import patch
+        person = self.patient_service.create_patient(
+            full_name="Pessoa Teste", document_id="DEMO-130", biometric_sample="primeira", birth_date="", phone="", notes=""
+        )
+        with patch("app.factory.APP_ENV", "production"), patch("app.factory.terminal.compliant", return_value=True):
+            self.login()
+            status, _, body = self.request(f"/patients/{person.id}/attendance")
+            self.assertEqual(status, "200 OK")
+            self.assertNotIn('name="biometric_sample"', body)
+            self.assertIn("A entrada manual está desativada", body)
+            self.assertIn('disabled>Confirmar presença', body)
+
+    def test_flow_registration_continues_without_confirming(self):
+        self.login()
+        _, _, body = self.request("/patients/new")
+        self.assertIn("<details", body)
+        self.assertIn('name="next_action" value="attendance"', body)
+        self.assertIn('type="password" name="biometric_sample"', body)
+        form = dict(csrf_token=self.hidden_value_from_body(body, "csrf_token"), full_name="Pessoa Nova",
+                    document_id="FICTICIO-501", biometric_sample="ref-teste", next_action="/login")
+        self.assertTrue(self.request("/patients/new", method="POST", form=form)[0].startswith("400"))
+        self.assertEqual(self.patient_service.count_patients(), 0)
+        form["next_action"] = "attendance"
+        status, headers, body = self.request("/patients/new", method="POST", form=form)
+        self.assertTrue(status.startswith("303"))
+        self.assertEqual(headers["Location"], "/patients/1/attendance")
+        self.assertIn("Pessoa Nova", self.request(headers["Location"])[2])
+        self.assertEqual(self.attendance_service.count_records(), 0)
+
+    def test_flow_refusal_clears_sample_and_keeps_selection(self):
+        self.login()
+        person = self.patient_service.create_patient(
+            full_name="Pessoa Exemplo", document_id="PESSOA-019", biometric_sample="correta",
+            birth_date="", phone="", notes="",
+        )
+        data = dict(csrf_token=self.csrf_token_from("/attendance"), patient_id=str(person.id),
+                    biometric_sample="nunca-exibir-isso", notes="Conferir dados")
+        status, _, body = self.request("/attendance", method="POST", form=data)
+        self.assertTrue(status.startswith("400"))
+        self.assertIn("Pessoa Exemplo", body)
+        self.assertIn("Conferir dados", body)
+        self.assertNotIn("nunca-exibir-isso", body)
+        self.assertIn('role="alert"', body)
+        self.assertEqual(self.attendance_service.count_records(), 0)
+        self.assertNotIn("Presença confirmada", self.request("/attendance?status=recorded&receipt=99")[2])
+
+    def test_flow_receipt_preview_keeps_target_and_next_patient_separate(self):
+        self.login()
+        person = self.patient_service.create_patient(
+            full_name="Pessoa Exemplo", document_id="PESSOA-025", biometric_sample="correta",
+            birth_date="", phone="", notes="",
+        )
+        record = self.attendance_service.register_attendance(patient_id=person.id, biometric_sample="correta",
+                                                             notes="Interno do comprovante")
+        url = f"/attendance?receipt={record.id}"
+        status, _, body = self.request(url)
+        self.assertEqual(status, "200 OK")
+        self.assertIn("Próximo atendimento", body)
+        self.assertIn("Pessoa Exemplo", body)
+        self.assertNotIn("Interno do comprovante", body)
+        self.assertNotIn('name="patient_id"', body)
+        self.reauth(f"/receipts/{record.id}.txt")
+        self.assertIn("Interno do comprovante", self.request(url)[2])
+        self.assertNotIn("Pessoa Exemplo", self.request("/attendance")[2])
+
+    def test_flow_login_does_not_explain_internal_controls(self):
+        body = self.request("/login")[2]
+        self.assertIn("Entrar no sistema", body)
+        self.assertNotIn("RBAC", body)
+        self.assertNotIn("Camadas ativas", body)
+
+    def test_flow_selection_masks_document_and_medical_record(self) -> None:
+        """A seleção só exibe os sufixos do paciente escolhido."""
+        patient = self.patient_service.create_patient(
             full_name="Paciente Mascarado",
             document_id="DOC-MASK-987654",
             medical_record="PRONT-55443322",
@@ -2208,9 +2918,15 @@ class WebFlowTests(unittest.TestCase):
             biometric_sample="bio-mask-1",
         )
         self.login()
-        status, _, body = self.request("/attendance")
+        status, _, body = self.request(f"/patients/{patient.id}/attendance")
         self.assertEqual(status, "200 OK")
         self.assertIn("Paciente Mascarado", body)
+        self.assertIn(f'name="patient_id" value="{patient.id}"', body)
+        self.assertIn('type="password" name="biometric_sample"', body)
+        self.assertNotIn("bio-mask-1", body)
+        self.assertNotIn("<select", body)
+        event = next(e for e in self.audit_service.list_logs() if e.action == "clinical.read")
+        self.assertEqual(str(event.entity_id), str(patient.id))
         # Valores integrais nunca aparecem no HTML; só o sufixo mascarado.
         self.assertNotIn("DOC-MASK-987654", body)
         self.assertNotIn("PRONT-55443322", body)
@@ -2328,6 +3044,9 @@ class WebFlowTests(unittest.TestCase):
         status, _, body = self.request("/patients")
         self.assertEqual(status, "200 OK")
         self.assertIn("somente leitura", body.lower())
+        self.assertNotIn('/attendance"', body)
+        self.assertTrue(self.request("/patients/1/attendance")[0].startswith("403"))
+        self.assertNotIn('href="/attendance"', self.request("/")[2])
 
         csrf_token = self.csrf_token_from("/patients")
         status, _, _ = self.request(
@@ -2386,6 +3105,25 @@ class WebFlowTests(unittest.TestCase):
         status, headers, _ = self.request("/patients")
         self.assertEqual(status, "303 See Other")
         self.assertEqual(headers["Location"], "/login")
+
+    def test_reauth_rotates_credentials(self) -> None:
+        self.login()
+        cookie = self.cookie_header
+        csrf = self.csrf_token_from("/")
+        self.reauth("/users")
+        self.assertNotEqual(cookie, self.cookie_header)
+        self.assertNotEqual(csrf, self.csrf_token_from("/"))
+        self.cookie_header = cookie
+        self.assertEqual(self.request("/")[1]["Location"], "/login")
+
+    def test_security_headers_and_cors_on_public_responses(self) -> None:
+        _, headers, _ = self.request("/login", extra_environ={"HTTP_ORIGIN": "https://exemplo.invalid"})
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertIn("no-store", headers["Cache-Control"])
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertIn("object-src 'none'", headers["Content-Security-Policy"])
 
     def test_sensitive_routes_require_reauth(self) -> None:
         """Valida que as rotas sensíveis exigem reautenticação."""
@@ -2456,7 +3194,6 @@ class WebFlowTests(unittest.TestCase):
     def test_reauth_next_rejects_control_characters_and_absolute_urls(self) -> None:
         """O parâmetro `next` da reautenticação não deve aceitar CRLF nem URL absoluta."""
         self.login()
-        csrf_token = self.csrf_token_from("/reauth?scope=users%3Amanage&next=%2Fusers")
 
         for malicious_next in (
             "/users\r\nX-Injected: 1",
@@ -2467,10 +3204,12 @@ class WebFlowTests(unittest.TestCase):
             "https://evil.example/users",
             "javascript:alert(1)",
         ):
+            csrf_token = self.csrf_token_from("/reauth?scope=users%3Amanage&next=%2Fusers")
             form = {
                 "csrf_token": csrf_token,
                 "next": malicious_next,
                 "scope": "users:manage",
+                "code": self._recovery_codes.pop(),
                 "password": "SenhaSuperSegura123",
                 "reason": "Tentativa controlada com payload de injeção",
             }
@@ -2486,8 +3225,8 @@ class WebFlowTests(unittest.TestCase):
             self.assertNotIn("X-Injected", headers)
             self.assertNotIn("pwn=1", headers.get("Set-Cookie", ""))
 
-    def test_dashboard_page_preserves_approved_operational_sections(self) -> None:
-        """Valida que a página do painel preserva as seções operacionais aprovadas."""
+    def test_flow_dashboard_starts_with_search_and_recent_activity(self) -> None:
+        """O painel serve ao atendimento e mantém o histórico recente."""
         patient = self.patient_service.create_patient(
             full_name="Paciente Painel",
             document_id="PRONT-501",
@@ -2505,10 +3244,11 @@ class WebFlowTests(unittest.TestCase):
 
         status, _, body = self.request("/")
         self.assertEqual(status, "200 OK")
-        self.assertIn("Painel operacional", body)
-        self.assertIn("Fluxo direto, leitura rápida e operação orientada por tarefas.", body)
-        self.assertIn("Cadastro centralizado", body)
-        self.assertIn("Sequencia do turno", body)
+        self.assertIn('action="/patients/search"', body)
+        self.assertIn("Movimento recente", body)
+        self.assertIn("Cadastrar paciente", body)
+        self.assertNotIn("/api/patients", body)
+        self.assertNotIn("Sequencia do turno", body)
         self.assertIn("Paciente Painel", body)
 
     def test_patients_page_is_separate_from_patient_registration(self) -> None:
@@ -2527,7 +3267,7 @@ class WebFlowTests(unittest.TestCase):
 
         status, _, body = self.request("/patients")
         self.assertEqual(status, "200 OK")
-        self.assertIn("Consulte e navegue pelos pacientes já cadastrados", body)
+        self.assertIn("Buscar paciente", body)
         self.assertIn("Pacientes cadastrados", body)
         self.assertIn("Cadastrar paciente", body)
         self.assertIn("Editar cadastro", body)
@@ -2759,7 +3499,8 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("Paciente Ficha Impressão", body)
         self.assertIn("PRONT-FICHA-WEB", body)
         self.assertIn("03.04.01.036-7", body)
-        self.assertIn("Assinatura digital entrada", body)
+        self.assertIn("Registro de entrada", body)
+        self.assertNotIn("Assinatura digital", body)
         self.assertIn("data-print-sheet", body)
         self.assertLess(body.index("10/02/2026"), body.index("02/04/2026"))
         self.assertIn("Primeiro comparecimento", body)
@@ -2830,7 +3571,7 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("Consulta 49", body)
         self.assertNotIn("Consulta 50", body)
         self.assertIn(
-            f'/patients/{paciente.id}/history?period=month&month=2026-04&page=2',
+            f'/patients/{paciente.id}/history?period=month&amp;month=2026-04&amp;page=2',
             body,
         )
         self.assertIn("Página 1 de 2", body)
@@ -2841,7 +3582,7 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("Consulta 51", body)
         self.assertNotIn("Consulta 49", body)
         self.assertIn(
-            f'/patients/{paciente.id}/history?period=month&month=2026-04&page=1',
+            f'/patients/{paciente.id}/history?period=month&amp;month=2026-04&amp;page=1',
             body,
         )
         self.assertIn("Página 2 de 2", body)
@@ -2882,15 +3623,17 @@ class WebFlowTests(unittest.TestCase):
         self.assertNotIn("Paciente Busca 10", body)
         self.assertNotIn("Paciente Externo", body)
         self.assertIn("Página 1 de 6", body)
+        self.assertNotIn("?q=", body)
+        self.assertIn('formaction="/patients/search?page=2"', body)
 
-        status, _, body = self.request("/patients?q=Busca&page=2")
+        status, _, body = self._search_post("Busca", page=2)
         self.assertEqual(status, "200 OK")
         self.assertIn("Paciente Busca 10", body)
         self.assertIn("Paciente Busca 19", body)
         self.assertNotIn("Paciente Busca 09", body)
         self.assertIn("Página 2 de 6", body)
 
-        status, _, body = self.request("/patients?q=PRONT-BUSCA-51")
+        status, _, body = self._search_post("PRONT-BUSCA-51")
         self.assertEqual(status, "200 OK")
         self.assertIn("Paciente Busca 51", body)
         self.assertNotIn("Paciente Busca 50", body)
@@ -2917,7 +3660,7 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("Registros de presença", body)
         self.assertIn("Detalhe do registro", body)
         self.assertIn("Comprovante protegido. Reautentique a sessão", body)
-        self.assertIn("/reauth?", body)
+        self.assertRegex(body, r'href="/reauth\?[^"]+&amp;')
 
         self.reauth(f"/receipts/{record.id}.txt")
         status, _, body = self.request(f"/records?record={record.id}")
@@ -2943,7 +3686,8 @@ class WebFlowTests(unittest.TestCase):
         self.assertIn("Usuários e perfis", body)
         self.assertIn("Criar usuário", body)
         self.assertIn("Senha inicial", body)
-        self.assertIn("Nova senha opcional", body)
+        self.assertNotIn("Nova senha opcional", body)
+        self.assertNotIn("Autorizar recuperação de senha", body)
         self.assertIn("Administrador", body)
         self.assertIn("Recepção", body)
         self.assertIn("Auditoria", body)

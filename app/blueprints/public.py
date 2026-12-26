@@ -131,15 +131,13 @@ def readiness() -> Response:
     """
     legacy_app = current_app.config["LEGACY_APP"]
     database_ok = check_database_available(legacy_app.auth_service.database_path)
-    biometric_state, biometric_detail = probe_biometric_provider(
+    biometric_state, _ = probe_biometric_provider(
         legacy_app.attendance_service.biometric_provider
     )
     payload = {
         "status": "ready" if database_ok else "unavailable",
         "checks": {"database": database_ok, "biometric_reader": biometric_state},
     }
-    if biometric_detail:
-        payload["biometric_reader_detail"] = biometric_detail
     response = make_response(
         json.dumps(payload, ensure_ascii=False), 200 if database_ok else 503
     )

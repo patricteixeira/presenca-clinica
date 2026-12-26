@@ -70,7 +70,6 @@ A regra implementada:
 
 ```python
 if user.role == ROLE_ADMIN:      return True   # admin é irrestrito
-if patient_unit_id is None:      return True   # paciente sem unidade é de todos
 return user.unit_id == patient_unit_id
 ```
 
@@ -87,7 +86,7 @@ alguma**, só o pool sem unidade.
 
 Você vai encontrar `UNASSIGNED_UNIT_SENTINEL = -1` e estranhar. A razão está no
 comentário do código: ids do PostgreSQL começam em 1, então `-1` nunca corresponde a
-uma unidade real. O filtro SQL `unit_id = %s OR unit_id IS NULL` com `%s = -1` reduz a
+uma unidade real. O filtro SQL `unit_id IS NOT DISTINCT FROM NULLIF(%s, -1)` com `%s = -1` reduz a
 visão exatamente ao pool sem unidade — **sem precisar reescrever dezenas de assinaturas**
 que recebem `viewer_unit_id: int | None`.
 
@@ -205,6 +204,11 @@ O guarda é `app/factory.py::_mfa_guard`. `/logout` fica acessível de propósit
 parou no segundo fator precisa conseguir sair e trocar de usuário num computador
 compartilhado de recepção.
 
+A proposta de matrícula é assinada para aquela sessão e vence em cinco
+minutos. O cadastro e a verificação consomem apenas o passo TOTP corrente.
+A ativação e a reautenticação trocam o cookie e o CSRF. Um estado de sessão
+desconhecido encerra o acesso.
+
 ### Segredo e códigos de backup
 
 - O segredo TOTP é **cifrado em repouso** (`user_mfa.secret_ciphertext`)
@@ -213,8 +217,8 @@ compartilhado de recepção.
 
 ### Reset
 
-Só admin, em `POST /users/reset-mfa`, com reautenticação. Limpa a linha de `user_mfa` e
-força nova matrícula.
+Só admin, em `POST /users/reset-mfa`, com reautenticação. Limpa a linha de `user_mfa`,
+revoga as sessões e força nova matrícula.
 
 > **Não existe auto-reset e isso é intencional.** Um "esqueci meu segundo fator" que o
 > próprio usuário resolve é, na prática, um desvio do segundo fator.

@@ -7,7 +7,7 @@ from pathlib import Path
 from app.config import DATABASE_PATH
 from app.database import DatabaseIntegrityError, get_connection
 from app.models import Unit
-from app.services.auth_common import _as_timestamp
+from app.services.auth_common import ROLE_ADMIN, _as_timestamp
 
 
 class UnitRepository:
@@ -68,11 +68,7 @@ class UnitRepository:
         if not clean_name:
             raise ValueError("O nome da unidade não pode estar em branco.")
         try:
-            with get_connection(database_path=self.database_path) as connection:
-                connection.execute(
-                    "UPDATE units SET name = %s, is_active = %s WHERE id = %s",
-                    (clean_name, is_active, unit_id),
-                )
+            self._apply_unit_status(unit_id, clean_name, is_active)
         except DatabaseIntegrityError as error:
             raise ValueError("Já existe uma unidade com esse nome.") from error
 
@@ -80,6 +76,20 @@ class UnitRepository:
         if unit is None:
             raise RuntimeError("Unidade não encontrada após atualização.")
         return unit
+
+    def _apply_unit_status(self, unit_id, name, is_active) -> None:
+        with get_connection(database_path=self.database_path) as connection:
+            connection.execute("UPDATE units SET name = %s, is_active = %s WHERE id = %s", (name, is_active, unit_id))
+            self._revoke_inactive_unit(connection, unit_id, is_active)
+
+    @staticmethod
+    def _revoke_inactive_unit(connection, unit_id, is_active) -> None:
+        if is_active:
+            return
+        params = (unit_id, ROLE_ADMIN)
+        connection.execute("UPDATE users SET reset_until = NULL WHERE unit_id = %s AND role <> %s", params)
+        connection.execute("DELETE FROM sessions s USING users u WHERE s.user_id = u.id "
+                           "AND u.unit_id = %s AND u.role <> %s", params)
 
     def _row_to_unit(self, row) -> Unit:
         """Converte uma linha do banco em unidade."""

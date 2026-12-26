@@ -72,6 +72,7 @@ class AuditIntegrityService:
 
     def verify_rows(self, rows) -> bool:
         """Verifica a integridade encadeada de uma sequência de eventos de auditoria."""
+        valid = True
         previous_hash = ""
         for row in rows:
             expected = self.event_hash(
@@ -90,10 +91,8 @@ class AuditIntegrityService:
             # cripto + defesa contra timing oracle se a função for usada em contexto
             # adversário no futuro (M-04).
             stored_prev = (row["prev_hash"] or "").encode("utf-8")
-            if not hmac.compare_digest(stored_prev, previous_hash.encode("utf-8")):
-                return False
+            valid &= hmac.compare_digest(stored_prev, previous_hash.encode("utf-8"))
             stored_event = (row["event_hash"] or "").encode("utf-8")
-            if not hmac.compare_digest(stored_event, expected.encode("utf-8")):
-                return False
+            valid &= hmac.compare_digest(stored_event, expected.encode("utf-8"))
             previous_hash = row["event_hash"] or ""
-        return True
+        return valid

@@ -15,6 +15,7 @@ class AuditMetadataSanitizer:
     # engano. `reason_hash` e `reason_length` continuam permitidos para auditoria.
     allowed_metadata_keys = {
         "chain_status",
+        "request_id",
         "is_active",
         "operation",
         "password_rotated",

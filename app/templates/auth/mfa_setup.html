@@ -26,8 +26,7 @@
     </details>
     <form method="post" action="/mfa/setup" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="secret" value="{{ secret }}">
-      <input type="hidden" name="backup_codes" value="{{ backup_codes_field }}">
+      <input type="hidden" name="proposal" value="{{ proposal }}">
       <label>
         <span>Código do autenticador</span>
         <input type="text" name="code" value="" placeholder="000000" inputmode="numeric" autocomplete="one-time-code">

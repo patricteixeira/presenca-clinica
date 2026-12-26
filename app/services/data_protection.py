@@ -4,7 +4,7 @@ import base64
 import binascii
 import hashlib
 import os
-from ctypes import POINTER, Structure, byref, cast, create_string_buffer, string_at
+from ctypes import POINTER, Structure, byref, cast, create_string_buffer, memset, string_at
 from ctypes import wintypes
 from typing import Any
 
@@ -352,8 +352,8 @@ class DataProtector:
 
     def _protect(self, payload: bytes, *, purpose: str, scope: str | None = None) -> bytes:
         """Protege o conteúdo informado com o DPAPI nativo."""
-        input_blob, input_buffer = self._blob_from_bytes(payload)
-        entropy_blob, entropy_buffer = self._blob_from_bytes(
+        input_blob, _input_buffer = self._blob_from_bytes(payload)
+        entropy_blob, _entropy_buffer = self._blob_from_bytes(
             self._entropy_bytes(purpose, context_label=self.context_label)
         )
         output_blob = _DataBlob()
@@ -371,12 +371,7 @@ class DataProtector:
         )
         if not success:
             raise DataProtectionError("Falha ao criptografar os dados com DPAPI.")
-        try:
-            return self._bytes_from_blob(output_blob)
-        finally:
-            windll.kernel32.LocalFree(output_blob.pbData)
-            del input_buffer
-            del entropy_buffer
+        return self._consume_blob(output_blob)
 
     def _unprotect(
         self,
@@ -387,8 +382,8 @@ class DataProtector:
         context_label: str | None = None,
     ) -> bytes:
         """Desprotege o conteúdo informado com o DPAPI nativo."""
-        input_blob, input_buffer = self._blob_from_bytes(payload)
-        entropy_blob, entropy_buffer = self._blob_from_bytes(
+        input_blob, _input_buffer = self._blob_from_bytes(payload)
+        entropy_blob, _entropy_buffer = self._blob_from_bytes(
             self._entropy_bytes(purpose, context_label=context_label or self.context_label)
         )
         output_blob = _DataBlob()
@@ -406,12 +401,7 @@ class DataProtector:
         )
         if not success:
             raise DataProtectionError("Falha ao descriptografar os dados com DPAPI.")
-        try:
-            return self._bytes_from_blob(output_blob)
-        finally:
-            windll.kernel32.LocalFree(output_blob.pbData)
-            del input_buffer
-            del entropy_buffer
+        return self._consume_blob(output_blob)
 
     def _unprotect_using_candidates(
         self,
@@ -538,6 +528,8 @@ class DataProtector:
     @staticmethod
     def _blob_from_bytes(data: bytes) -> tuple[_DataBlob, object]:
         """Converte bytes em uma estrutura nativa compatível com o DPAPI."""
+        if len(data) > 1048576:
+            raise DataProtectionError("Entrada DPAPI acima do limite.")
         if not data:
             return _DataBlob(0, None), b""
         buffer = create_string_buffer(data, len(data))
@@ -552,4 +544,23 @@ class DataProtector:
         """Converte a estrutura nativa do DPAPI de volta para bytes."""
         if not blob.cbData:
             return b""
+        if not blob.pbData or blob.cbData > 1048576:
+            raise DataProtectionError("Saída DPAPI inválida.")
         return string_at(blob.pbData, blob.cbData)
+
+    @classmethod
+    def _consume_blob(cls, blob: _DataBlob) -> bytes:
+        """Apenas para memória de saída alocada pelo Windows."""
+        try:
+            return cls._bytes_from_blob(blob)
+        finally:
+            cls._release_blob(blob)
+
+    @staticmethod
+    def _release_blob(blob: _DataBlob) -> None:
+        if blob.pbData and 0 < blob.cbData <= 1048576:
+            memset(blob.pbData, 0, blob.cbData)
+        if blob.pbData:
+            windll.kernel32.LocalFree(blob.pbData)
+        blob.pbData = None
+        blob.cbData = 0

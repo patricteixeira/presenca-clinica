@@ -10,13 +10,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
-from flask import Blueprint, Response, abort, current_app, g, make_response, render_template, request
+from flask import Blueprint, Response, abort, current_app, g, render_template, request
 
 from app import web_security as ws
 from app import web_support
-from app.config import DEFAULT_PAGE_SIZE
+from app.blueprints.access import require_csrf_from_form, require_permission, require_recent_reauth_or_redirect
+from app.config import APP_ENV, designated_approvers, DEFAULT_PAGE_SIZE
+from app.database import business_transaction
 from app.formatting import format_datetime_pt_br
-from app.services.auth_service import ROLE_RECEPCAO
+from app.services.auth_service import ROLE_ADMIN, ROLE_RECEPCAO
+from app.web_render import html_response, redirect_response
 
 if TYPE_CHECKING:
     from app.web import PresencaClinicaWebApp
@@ -31,90 +34,6 @@ admin_bp = Blueprint("admin", __name__)
 
 def _legacy() -> "PresencaClinicaWebApp":
     return current_app.config["LEGACY_APP"]
-
-
-def _query_dict() -> dict[str, list[str]]:
-    return {key: request.args.getlist(key) for key in request.args}
-
-
-def _read_form() -> dict[str, str]:
-    return {key: request.form.get(key, "") for key in request.form}
-
-
-def _html_response(html: str, *, status: str = "200 OK") -> Response:
-    """Resposta HTML preservando o Title Case do status."""
-    response = make_response(html, int(status.split(" ", 1)[0]))
-    response.status = status
-    response.headers["Content-Type"] = "text/html; charset=utf-8"
-    return response
-
-
-def _redirect_response(location: str, *, set_cookie: str | None = None) -> Response:
-    """Resposta 303 sanitizada contra header injection."""
-    safe = location or "/"
-    if any(ord(c) < 32 or ord(c) == 127 for c in safe):
-        safe = "/"
-    response = make_response("", 303)
-    response.status = "303 See Other"
-    response.headers["Location"] = safe
-    if set_cookie:
-        response.headers["Set-Cookie"] = set_cookie
-    return response
-
-
-def _require_permission(permission: str) -> None:
-    auth_session = g.get("auth_session")
-    if auth_session is None:
-        abort(403)
-    legacy = _legacy()
-    if not legacy.auth_service.has_permission(auth_session.user, permission):
-        legacy.audit_service.log_event(
-            actor_user_id=auth_session.user.id,
-            action="security.access_denied",
-            entity_type="permission",
-            status="denied",
-            route=request.path,
-            source=g.client_source,
-            metadata={"permission": permission, "role": auth_session.user.role},
-        )
-        abort(403)
-
-
-def _require_csrf_from_form(form: dict[str, str]) -> None:
-    auth_session = g.get("auth_session")
-    if auth_session is None:
-        abort(403)
-    legacy = _legacy()
-    if not legacy.auth_service.validate_csrf(auth_session.session, form.get("csrf_token", "")):
-        legacy.audit_service.log_event(
-            actor_user_id=auth_session.user.id,
-            action="security.csrf_invalid",
-            entity_type="session",
-            entity_id=auth_session.session.id,
-            status="failure",
-            route=request.path,
-            source=g.client_source,
-        )
-        abort(403)
-
-
-def _require_recent_reauth_or_redirect(*, next_path: str, scope: str, target_id: int = 0) -> Response | None:
-    """A-05: força reautenticação recente antes de prosseguir."""
-    auth_session = g.get("auth_session")
-    if auth_session is None:
-        abort(403)
-    legacy = _legacy()
-    if legacy.auth_service.is_session_reauthenticated(
-        auth_session.session, scope=scope, target_id=target_id
-    ):
-        return None
-    query: dict[str, str] = {
-        "next": web_support.sanitize_next_path(next_path),
-        "scope": scope,
-    }
-    if target_id:
-        query["target_id"] = str(int(target_id))
-    return _redirect_response("/reauth?" + urlencode(query))
 
 
 # ---------------------------------------------------------------------------
@@ -173,34 +92,48 @@ def _render_users(
         page=page,
         pagination_ctx=web_support.pagination_context("/users", page=page, total_items=total),
     )
-    return _html_response(html, status=status)
+    return html_response(html, status=status)
 
 
 @admin_bp.route("/users", methods=["GET"])
 def users_list() -> Response:
     """Página administrativa de usuários (RBAC)."""
-    _require_permission("users:manage")
-    reauth_redirect = _require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
+    require_permission("users:manage")
+    reauth_redirect = require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
     if reauth_redirect is not None:
         return reauth_redirect
-    return _render_users(query=_query_dict())
+    _legacy()._audit(actor_user_id=g.auth_session.user.id, action="users.viewed", entity_type="collection",
+                     path=request.path, source=g.client_source)
+    return _render_users(query=request.args.to_dict(flat=False))
 
 
 @admin_bp.route("/users", methods=["POST"])
 def users_create() -> Response:
     """Criação de usuário."""
-    _require_permission("users:manage")
-    reauth_redirect = _require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
+    require_permission("users:manage")
+    reauth_redirect = require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
     if reauth_redirect is not None:
         return reauth_redirect
-    form = _read_form()
-    _require_csrf_from_form(form)
+    form = request.form.to_dict()
+    require_csrf_from_form(form)
     legacy = _legacy()
     auth_session = g.auth_session
     try:
         ws.require_form_fields(
-            form, {"csrf_token", "username", "password", "role", "is_active", "unit_id"}
+            form, {"csrf_token", "username", "password", "role", "is_active", "unit_id", "identity_checked"}
         )
+        if APP_ENV == "production" and form.get("identity_checked") != "on":
+            abort(400)
+        _create_checked_user(legacy, auth_session, form)
+    except ValueError as error:
+        return _render_users(
+            query={}, form_data=form, error_message=str(error), status="400 Bad Request"
+        )
+    return redirect_response("/users?" + urlencode({"status": "user_saved"}))
+
+
+def _create_checked_user(legacy, auth_session, form) -> None:
+    with business_transaction(legacy.auth_service.database_path):
         user = legacy.auth_service.create_user(
             username=form.get("username", ""),
             password=form.get("password", ""),
@@ -208,33 +141,29 @@ def users_create() -> Response:
             is_active=form.get("is_active") == "on",
             unit_id=web_support.int_or_none(form.get("unit_id", "").strip()),
         )
-    except ValueError as error:
-        return _render_users(
-            query={}, form_data=form, error_message=str(error), status="400 Bad Request"
+        legacy._audit(
+            actor_user_id=auth_session.user.id if auth_session else None,
+            action="user.created",
+            entity_type="user",
+            entity_id=user.id,
+            path=request.path,
+            source=g.client_source,
+            metadata={"role": user.role, "is_active": user.is_active,
+                      "identity_checked": form.get("identity_checked") == "on"},
         )
-    legacy._audit(
-        actor_user_id=auth_session.user.id if auth_session else None,
-        action="user.created",
-        entity_type="user",
-        entity_id=user.id,
-        path=request.path,
-        source=g.client_source,
-        metadata={"role": user.role, "is_active": user.is_active},
-    )
-    return _redirect_response("/users?" + urlencode({"status": "user_saved"}))
 
 
 @admin_bp.route("/users/update", methods=["POST"])
 def users_update() -> Response:
-    """Atualização de usuário (papel, status, senha, unidade)."""
-    _require_permission("users:manage")
+    """Atualização de usuário (papel, status, unidade)."""
+    require_permission("users:manage")
     # next_path aponta para a página GET: voltar para esta rota POST-only após a
     # reautenticação renderizava o 405 cru do Werkzeug.
-    reauth_redirect = _require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
+    reauth_redirect = require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
     if reauth_redirect is not None:
         return reauth_redirect
-    form = _read_form()
-    _require_csrf_from_form(form)
+    form = request.form.to_dict()
+    require_csrf_from_form(form)
     legacy = _legacy()
     auth_session = g.auth_session
     try:
@@ -252,22 +181,41 @@ def users_update() -> Response:
             error_message="Identificador de usuário inválido.",
             status="400 Bad Request",
         )
-    raw_unit_id = form.get("unit_id", "").strip()
-    parsed_unit_id = web_support.int_or_none(raw_unit_id)
-    clear_unit = raw_unit_id in ("", "0")
     try:
-        user = legacy.auth_service.update_user(
-            user_id,
-            role=form.get("role", ""),
-            is_active=form.get("is_active") == "on",
-            new_password=form.get("new_password", ""),
-            unit_id=parsed_unit_id if not clear_unit else None,
-            clear_unit=clear_unit,
-        )
+        user = _apply_account_change(legacy, user_id, form)
     except ValueError as error:
         return _render_users(
             query={}, error_message=str(error), status="400 Bad Request"
         )
+    if auth_session and auth_session.user.id == user.id:
+        delete_cookie = ws.build_session_cookie(
+            "", is_secure_request=g.is_secure_request, delete=True
+        )
+        return redirect_response("/login?status=session_refreshed", set_cookie=delete_cookie)
+    return redirect_response("/users?" + urlencode({"status": "user_updated"}))
+
+
+def _apply_account_change(legacy, user_id, form):
+    # Não deixar uma falha da trilha atrasar uma revogação de emergência.
+    if form.get("is_active") != "on":
+        return _save_account(legacy, user_id, form)
+    with business_transaction(legacy.auth_service.database_path):
+        return _save_account(legacy, user_id, form)
+
+
+def _save_account(legacy, user_id, form):
+    auth_session = g.auth_session
+    raw_unit_id = form.get("unit_id", "").strip()
+    parsed_unit_id = web_support.int_or_none(raw_unit_id)
+    clear_unit = raw_unit_id in ("", "0")
+    user = legacy.auth_service.update_user(
+        user_id,
+        role=form.get("role", ""),
+        is_active=form.get("is_active") == "on",
+        new_password=form.get("new_password", ""),
+        unit_id=parsed_unit_id if not clear_unit else None,
+        clear_unit=clear_unit,
+    )
     legacy._audit(
         actor_user_id=auth_session.user.id if auth_session else None,
         action="user.updated",
@@ -278,15 +226,58 @@ def users_update() -> Response:
         metadata={
             "role": user.role,
             "is_active": user.is_active,
-            "password_rotated": bool(form.get("new_password", "").strip()),
         },
     )
-    if auth_session and auth_session.user.id == user.id:
-        delete_cookie = ws.build_session_cookie(
-            "", is_secure_request=g.is_secure_request, delete=True
-        )
-        return _redirect_response("/login?status=session_refreshed", set_cookie=delete_cookie)
-    return _redirect_response("/users?" + urlencode({"status": "user_updated"}))
+    return user
+
+
+@admin_bp.route("/users/revoke-sessions", methods=["POST"])
+def users_revoke_sessions() -> Response:
+    """Revoga a conta indicada ou todas as sessões em uma emergência."""
+    require_permission("users:manage")
+    form = request.form.to_dict()
+    require_csrf_from_form(form)
+    if set(form) != {"csrf_token", "user_id"}:
+        abort(400)
+    redirect = require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
+    if redirect is not None:
+        return redirect
+    legacy = _legacy()
+    target = web_support.int_or_none(form["user_id"])
+    if form["user_id"] == "all":
+        legacy.auth_service.sessions.revoke_all_sessions()
+    elif target and legacy.auth_service.get_user(target):
+        legacy.auth_service.revoke_user_sessions(target)
+    else:
+        abort(400)
+    legacy._audit(actor_user_id=g.auth_session.user.id, action="user.sessions_revoked", entity_type="user",
+                  entity_id=target, path=request.path, source=g.client_source)
+    return redirect_response("/login" if target in (None, g.auth_session.user.id) else "/users?status=revoked")
+
+
+@admin_bp.post("/users/request-reset")
+def request_reset() -> Response:
+    require_permission("users:manage")
+    form = request.form.to_dict()
+    require_csrf_from_form(form)
+    redirect = require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
+    if redirect:
+        return redirect
+    if set(form) != {"csrf_token", "user_id", "identity_checked"} or form["identity_checked"] != "on":
+        abort(400)
+    target = web_support.int_or_none(form["user_id"])
+    actor = g.auth_session.user.id
+    with business_transaction(_legacy().auth_service.database_path):
+        _request_reset(target, actor)
+    return redirect_response("/users?status=reset_requested")
+
+
+def _request_reset(target, actor) -> None:
+    if not target or not _legacy().auth_service.controls.request_reset(target, actor):
+        abort(403)
+    _legacy()._audit(actor_user_id=actor, action="user.recovery_requested", entity_type="user",
+                     metadata={"identity_checked": True},
+                     entity_id=target, path=request.path, source=g.client_source)
 
 
 @admin_bp.route("/users/reset-mfa", methods=["POST"])
@@ -297,12 +288,12 @@ def users_reset_mfa() -> Response:
     autosserviço para isso (seria um bypass do próprio MFA): é ato de admin, com
     reauth e CSRF. O usuário fará novo cadastro de MFA no próximo login.
     """
-    _require_permission("users:manage")
-    reauth_redirect = _require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
+    require_permission("users:manage")
+    reauth_redirect = require_recent_reauth_or_redirect(next_path="/users", scope="users:manage")
     if reauth_redirect is not None:
         return reauth_redirect
-    form = _read_form()
-    _require_csrf_from_form(form)
+    form = request.form.to_dict()
+    require_csrf_from_form(form)
     legacy = _legacy()
     auth_session = g.auth_session
     user_id = web_support.int_or_none(form.get("user_id", "").strip())
@@ -312,7 +303,23 @@ def users_reset_mfa() -> Response:
             error_message="Identificador de usuário inválido.",
             status="400 Bad Request",
         )
-    did_reset = legacy.auth_service.reset_user_mfa(user_id)
+    if set(form) != {"csrf_token", "user_id", "identity_checked"} or form.get("identity_checked") != "on":
+        abort(400)
+    if user_id == auth_session.user.id or not legacy.auth_service.get_user(user_id):
+        abort(403)
+    with business_transaction(legacy.auth_service.database_path):
+        return _reset_with_audit(legacy, auth_session, user_id)
+
+
+def _reset_with_audit(legacy, auth_session, user_id) -> Response:
+    if APP_ENV == "production" and not legacy.auth_service.controls.approve(
+        "mfa", user_id, auth_session.user.id, designated=designated_approvers()
+    ):
+        legacy._audit(actor_user_id=auth_session.user.id, action="user.mfa_pending", entity_type="user",
+                      metadata={"identity_checked": True},
+                      entity_id=user_id, path=request.path, source=g.client_source)
+        return redirect_response("/users?status=pending_approval")
+    did_reset = APP_ENV == "production" or legacy.auth_service.reset_user_mfa(user_id)
     legacy._audit(
         actor_user_id=auth_session.user.id if auth_session else None,
         action="user.mfa_reset",
@@ -320,9 +327,9 @@ def users_reset_mfa() -> Response:
         entity_id=user_id,
         path=request.path,
         source=g.client_source,
-        metadata={"had_mfa": did_reset},
+        metadata={"reset_completed": did_reset, "identity_checked": True},
     )
-    return _redirect_response("/users?" + urlencode({"status": "mfa_reset"}))
+    return redirect_response("/users?" + urlencode({"status": "mfa_reset"}))
 
 
 # ---------------------------------------------------------------------------
@@ -333,9 +340,9 @@ def users_reset_mfa() -> Response:
 @admin_bp.route("/audit", methods=["GET"])
 def audit_page() -> Response:
     """Trilha de auditoria (somente leitura)."""
-    _require_permission("audit:view")
+    require_permission("audit:view")
     request_path = request.full_path.rstrip("?") if request.query_string else request.path
-    reauth_redirect = _require_recent_reauth_or_redirect(next_path=request_path, scope="audit:view")
+    reauth_redirect = require_recent_reauth_or_redirect(next_path=request_path, scope="audit:view")
     if reauth_redirect is not None:
         return reauth_redirect
     legacy = _legacy()
@@ -351,12 +358,13 @@ def audit_page() -> Response:
             "reason_hash": auth_session.session.reauth_reason_hash if auth_session else "",
         },
     )
-    query = _query_dict()
+    query = request.args.to_dict(flat=False)
     page = web_support.page_from_query(query)
     offset = (page - 1) * DEFAULT_PAGE_SIZE
-    total = legacy.audit_service.count_logs()
+    actor_id = None if auth_session.user.role == ROLE_ADMIN else auth_session.user.id
+    total = legacy.audit_service.count_logs(actor_id=actor_id)
     chain_is_valid = legacy.audit_service.verify_chain()
-    logs = legacy.audit_service.list_logs(limit=DEFAULT_PAGE_SIZE, offset=offset)
+    logs = legacy.audit_service.list_logs(limit=DEFAULT_PAGE_SIZE, offset=offset, actor_id=actor_id)
     log_rows = [
         {
             "when_label": format_datetime_pt_br(log.created_at),
@@ -381,4 +389,4 @@ def audit_page() -> Response:
         chain_label="Integra" if chain_is_valid else "Alerta",
         pagination_ctx=web_support.pagination_context("/audit", page=page, total_items=total),
     )
-    return _html_response(html)
+    return html_response(html)

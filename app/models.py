@@ -10,7 +10,33 @@ class RadiotherapyProcedure:
     name: str
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
+class AttendanceCandidate:
+    """Identificação mínima para a escolha de um paciente na recepção."""
+
+    id: int
+    full_name: str
+    document_id: str
+    medical_record: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PatientSummary:
+    """Dados necessários à listagem, sem fotos, modelos ou anotações clínicas."""
+
+    id: int
+    full_name: str
+    document_id: str
+    medical_record: str
+    birth_date: str
+    phone: str
+    updated_at: str | None
+    procedures: tuple[RadiotherapyProcedure, ...]
+    has_photo: bool
+    has_biometrics: bool
+
+
+@dataclass(slots=True, repr=False)
 class Patient:
     """Representa a entidade de paciente usada pelo domínio."""
     id: int | None
@@ -40,7 +66,7 @@ class Patient:
     is_active: bool = True
     anonymized_at: str | None = None
     procedures: tuple[RadiotherapyProcedure, ...] = ()
-    unit_id: int | None = None  # A-08: None = sem unidade atribuída (legado / irrestrito)
+    unit_id: int | None = None  # A-08: None = sem unidade atribuída
 
     @property
     def has_biometrics(self) -> bool:
@@ -53,7 +79,7 @@ class Patient:
         return bool(self.photo_data)
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class AttendanceRecord:
     """Representa a entidade de presença registro usada pelo domínio."""
     id: int | None
@@ -76,7 +102,7 @@ class Unit:
     created_at: str | None
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class User:
     """Representa a entidade de usuário usada pelo domínio."""
     id: int | None
@@ -88,7 +114,7 @@ class User:
     unit_id: int | None = None  # A-08: None = sem restrição de unidade
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class Session:
     """Representa a entidade de sessão usada pelo domínio."""
     id: int | None
@@ -99,6 +125,7 @@ class Session:
     last_seen_at: str
     expires_at: str
     auth_stage: str
+    context_hash: str
     reauthenticated_at: str
     reauthenticated_until: str
     reauth_scope: str
@@ -106,7 +133,7 @@ class Session:
     reauth_target_id: int = 0
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class AuditLog:
     """Representa a entidade de log de auditoria usada pelo domínio."""
     id: int | None

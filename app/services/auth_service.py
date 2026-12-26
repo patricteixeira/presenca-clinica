@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hmac
+import time
 from pathlib import Path
 
 from app.config import (
     APP_ENV,
+    APP_PASSWORD_DENYLIST,
     APP_TITLE,
     BOOTSTRAP_ADMIN_PASSWORD,
     BOOTSTRAP_ADMIN_USERNAME,
@@ -21,9 +23,10 @@ from app.config import (
     SESSION_ABSOLUTE_MINUTES,
     SESSION_IDLE_MINUTES,
 )
-from app.database import init_database
+from app.database import DatabaseError, init_database
 from app.models import Session, Unit, User
 from app.services import auth_common as _auth_common
+from app.services import access_policy
 from app.services.auth_common import (
     AuthenticatedSession,
     AuthenticationResult,
@@ -38,12 +41,13 @@ from app.services.auth_common import (
 from app.services import two_factor
 from app.services.auth_lockout_repository import AuthLockoutRepository
 from app.services.auth_mfa_repository import AuthMfaRepository, MfaState
-from app.services.auth_security import AuthSecurityService
+from app.services.auth_security import AuthSecurityService, load_password_denylist, validate_new_password
 from app.services.auth_session_repository import AuthSessionRepository
 from app.services.data_protection import DataProtector
 from app.services.auth_setup_token_service import AuthSetupTokenService
 from app.services.auth_user_repository import AuthUserRepository
 from app.services.unit_repository import UnitRepository
+from app.services.security_controls import SecurityControls
 
 ROLE_AUDITORIA = _auth_common.ROLE_AUDITORIA
 ROLE_RECEPCAO = _auth_common.ROLE_RECEPCAO
@@ -70,7 +74,9 @@ class AuthService:
     ) -> None:
         """Inicializa a instância com as dependências e configurações necessárias."""
         self.database_path = database_path
+        self.controls = SecurityControls(database_path)
         self.secret_key = secret_key.strip()
+        self.password_denylist = load_password_denylist(APP_PASSWORD_DENYLIST, required=APP_ENV == "production")
         self.reauth_window_minutes = max(1, int(reauth_window_minutes))
         self.setup_token_ttl_seconds = max(1, int(setup_token_ttl_seconds))
 
@@ -135,7 +141,8 @@ class AuthService:
         """Cria o administrador inicial."""
         clean_username = username.strip().lower()
         self._validate_username(clean_username)
-        password_hash = self.security.hash_password(self._validated_password(password))
+        access_policy.require_grant(clean_username, ROLE_ADMIN, None)
+        password_hash = self.security.hash_password(self._validated_password(password, clean_username))
         return self.users.create_initial_admin(
             username=clean_username,
             password_hash=password_hash,
@@ -148,6 +155,14 @@ class AuthService:
     def count_users(self) -> int:
         """Conta os usuários cadastrados."""
         return self.users.count_users()
+
+    def _allowed_unit(self, role: str, unit_id: int | None) -> bool:
+        if role == ROLE_ADMIN:
+            return True
+        if unit_id is None:
+            return APP_ENV != "production"
+        unit = self.get_unit(unit_id)
+        return bool(unit and unit.is_active)
 
     def create_user(
         self,
@@ -162,9 +177,13 @@ class AuthService:
         clean_username = username.strip().lower()
         self._validate_username(clean_username)
         self._validate_role(role)
+        if is_active and not self._allowed_unit(role, unit_id):
+            raise ValueError("Escolha uma unidade ativa.")
+        if is_active:
+            access_policy.require_grant(clean_username, role, unit_id)
         return self.users.create_user(
             username=clean_username,
-            password_hash=self.security.hash_password(self._validated_password(password)),
+            password_hash=self.security.hash_password(self._validated_password(password, clean_username)),
             role=role,
             is_active=is_active,
             unit_id=unit_id,
@@ -185,26 +204,26 @@ class AuthService:
         if current is None:
             raise ValueError("Usuário não encontrado.")
         self._validate_role(role)
+        target_unit = unit_id if unit_id is not None or clear_unit else current.unit_id
+        if is_active and not self._allowed_unit(role, target_unit):
+            raise ValueError("Escolha uma unidade ativa.")
         if not is_active and current.role == ROLE_ADMIN and self.count_active_admins() <= 1:
             raise ValueError("O último administrador ativo não pode ser desativado.")
         if current.role == ROLE_ADMIN and role != ROLE_ADMIN and self.count_active_admins() <= 1:
             raise ValueError("O último administrador ativo não pode perder o papel de admin.")
 
-        clean_password = new_password.strip()
-        password_hash = ""
-        if clean_password:
-            password_hash = self.security.hash_password(self._validated_password(clean_password))
-
+        if new_password:
+            raise ValueError("Apenas o titular pode escolher a nova senha.")
+        if is_active:
+            access_policy.require_grant(current.username, role, target_unit)
         user = self.users.update_user(
             user_id,
             role=role,
             is_active=is_active,
-            password_hash=password_hash,
             unit_id=unit_id,
             clear_unit=clear_unit,
         )
         self.clear_login_throttles(username=user.username)
-        self.revoke_user_sessions(user_id)
         return user
 
     # A-08: Gestão de unidades de atendimento ----------------------------------------
@@ -251,6 +270,7 @@ class AuthService:
         """Executa a autenticação de rotina interna."""
         clean_username = username.strip().lower()
         self.cleanup_expired_sessions()
+        self.controls.cleanup()
         self.cleanup_login_throttles()
 
         locked_until = self.lockouts.get_locked_until(clean_username, source)
@@ -262,29 +282,18 @@ class AuthService:
                 retry_after_seconds=self.lockouts.retry_after_seconds(locked_until),
             )
 
-        active_user = self.users.get_active_user_with_password(clean_username)
-        if active_user is None:
-            self.security.fake_verify(password)
+        active_user = self.users.get_active_user_with_password(clean_username, require_unit=APP_ENV == "production")
+        user, encoded = active_user or (None, self.security.DUMMY_PASSWORD_HASH)
+        verified = self.security.verify_password(password, encoded)
+        if user is None or not verified or not access_policy.allowed(user.username, user.role, user.unit_id):
+            self.controls.notify(user.id if user else None, "Tentativa de login com senha incorreta.")
             locked_until = self.register_failed_login(clean_username, source)
-            status = "locked" if locked_until else "invalid_credentials"
             return AuthenticationResult(
                 user=None,
-                status=status,
+                status="locked" if locked_until else "invalid_credentials",
                 locked_until=locked_until,
                 retry_after_seconds=self.lockouts.retry_after_seconds(locked_until),
             )
-
-        user, password_hash = active_user
-        if not self.security.verify_password(password, password_hash):
-            locked_until = self.register_failed_login(clean_username, source)
-            status = "locked" if locked_until else "invalid_credentials"
-            return AuthenticationResult(
-                user=None,
-                status=status,
-                locked_until=locked_until,
-                retry_after_seconds=self.lockouts.retry_after_seconds(locked_until),
-            )
-
         self.clear_login_throttles(username=clean_username)
         return AuthenticationResult(user=user, status="success")
 
@@ -293,9 +302,10 @@ class AuthService:
         *,
         user: User,
         auth_stage: str = SESSION_STAGE_ACTIVE,
+        context_hash: str = "",
     ) -> tuple[str, Session]:
         """Cria uma sessão (opcionalmente já em ``mfa_pending``, sem permissões)."""
-        return self.sessions.create_session(user=user, auth_stage=auth_stage)
+        return self.sessions.create_session(user=user, auth_stage=auth_stage, context_hash=context_hash)
 
     # MFA: segundo fator obrigatório (TOTP / RFC 6238) ------------------------------
 
@@ -342,41 +352,57 @@ class AuthService:
         """
         if self.is_mfa_enrolled(user):
             return None
-        if user.id is None or not two_factor.verify_totp(secret, code):
+        step = self._totp_step(secret, code)
+        if user.id is None or step is None:
             return None
         backup_code_hashes = tuple(two_factor.hash_backup_code(c) for c in backup_codes)
         return self.mfa.upsert_enrollment(
             user.id,
             secret=secret,
             backup_code_hashes=backup_code_hashes,
+            last_totp_step=step,
         )
+
+    def _totp_step(self, secret: str, code: str) -> int | None:
+        if APP_ENV != "production":
+            return two_factor.matching_totp_step(secret, code)
+        try:
+            instant = two_factor.trusted_instant(self.mfa.database_time(), time.time())
+        except (DatabaseError, OSError, ValueError, OverflowError) as error:
+            raise two_factor.ClockUnavailable("Fonte de horário indisponível.") from error
+        return two_factor.matching_totp_step(secret, code, instant=instant)
 
     def verify_mfa_challenge(self, user: User, code: str) -> bool:
-        """Valida o segundo fator no login: aceita TOTP ou um código de backup de uso único."""
+        """Abre somente o fator apresentado, sem carregar o outro em memória."""
         if user.id is None:
             return False
-        state = self.mfa.get_state(user.id)
-        if state is None or not state.mfa_enabled:
+        if len(two_factor.normalize_backup_code(code)) in (8, 24):
+            matched = two_factor.matching_backup(code, self.mfa.backup_hashes(user.id))
+            return matched is not None and self.mfa.consume_backup_code_hash(user.id, matched)
+        state = self.mfa.totp_state(user.id)
+        if state is None:
             return False
-        if two_factor.verify_totp(state.secret, code):
-            return True
-        # Hashes são salgados: não há como recalcular e comparar por igualdade.
-        # Verifica o código contra cada hash armazenado e consome o que casar.
-        matched_hash = next(
-            (
-                stored
-                for stored in state.backup_code_hashes
-                if two_factor.verify_backup_code(code, stored)
-            ),
-            None,
-        )
-        if matched_hash is None:
-            return False
-        return self.mfa.consume_backup_code_hash(user.id, matched_hash)
+        step = self._totp_step(state.secret, code)
+        return step is not None and self.mfa.consume_totp_step(state, step)
 
-    def promote_session(self, session_id: int | None) -> Session | None:
+    def recover_password(self, username: str, code: str, backup: str, password: str) -> None:
+        """Substitutos não são aceitos. O fluxo de falha executa as duas verificações."""
+        self._validated_password(password, username)
+        if len(two_factor.normalize_backup_code(backup)) != 24:
+            raise ValueError
+        state = self.mfa.recovery_state(username)
+        step = self._totp_step(state.secret if state else two_factor.generate_totp_secret(), code)
+        matched = two_factor.matching_backup(backup, state.backup_code_hashes if state else ())
+        if state is None or step is None or matched is None:
+            raise ValueError
+        previous = self.users.get_password_hash(state.user_id)
+        if not previous or self.security.verify_password(password, previous):
+            raise ValueError
+        self.controls.recover(state, step, matched, self.security.hash_password(password))
+
+    def promote_session(self, session_id: int | None) -> str | None:
         """Promove uma sessão ``mfa_pending`` para ``active`` após o segundo fator."""
-        return self.activate_session(session_id)
+        return self.sessions.activate_session(session_id)
 
     def reset_user_mfa(self, user_id: int | None) -> bool:
         """Zera o segundo fator de um usuário (recuperação administrativa).
@@ -389,30 +415,34 @@ class AuthService:
         return self.mfa.clear_enrollment(user_id)
 
     def register_failed_mfa(self, username: str, source: str = "") -> str:
-        """Registra falha do segundo fator no mesmo controle de lockout do login."""
-        return self.lockouts.register_failed_login(username, source)
+        """Falhas de MFA persistem mesmo quando a senha é validada novamente."""
+        user = self.get_user_by_username(username)
+        if user:
+            self.controls.notify(user.id, "Tentativa de acesso com segundo fator incorreto.")
+        return self.lockouts.register_failure("mfa", username, source)
 
     def get_mfa_locked_until(self, username: str, source: str = "") -> str:
-        """Obtém o instante de desbloqueio do segundo fator (compartilha o lockout de login)."""
-        return self.lockouts.get_locked_until(username, source)
+        return self.lockouts.locked_until("mfa", username, source)
+
+    def clear_mfa_failures(self, username: str) -> None:
+        self.lockouts.clear_failures("mfa", username=username)
 
     def get_authenticated_session(self, token: str | None) -> AuthenticatedSession | None:
         """Obtém a sessão autenticada."""
         auth_session = self.sessions.get_authenticated_session(token)
         if auth_session is None:
             return None
+        user = auth_session.user
+        approved = access_policy.allowed(user.username, user.role, user.unit_id)
+        if not approved or not self._allowed_unit(user.role, user.unit_id):
+            self.destroy_session(token)
+            return None
         stage = auth_session.session.auth_stage
         # Sessões em mfa_pending são preservadas como estão: o segundo fator ainda não
         # foi confirmado, então a sessão NÃO deve ganhar permissões automaticamente.
         if stage not in (SESSION_STAGE_ACTIVE, SESSION_STAGE_MFA_PENDING):
-            refreshed = self.activate_session(auth_session.session.id)
-            if refreshed is None:
-                return None
-            auth_session = AuthenticatedSession(
-                user=auth_session.user,
-                session=refreshed,
-                token=token or "",
-            )
+            self.destroy_session(token)
+            return None
         if _parse_timestamp(auth_session.session.expires_at) <= _now_utc():
             self.destroy_session(token)
             return None
@@ -477,24 +507,20 @@ class AuthService:
                 retry_after_seconds=self.lockouts.retry_after_seconds(locked_until),
             )
 
-        self.clear_reauth_throttles(username=clean_username, source=source)
+        self.clear_reauth_throttles(username=clean_username)
         return AuthenticationResult(user=user, status="success")
-
-    def activate_session(self, session_id: int | None) -> Session | None:
-        """Ativa a sessão."""
-        return self.sessions.activate_session(session_id)
 
     def mark_session_reauthenticated(
         self,
-        session_id: int,
+        session: Session,
         *,
         scope: str,
         reason: str,
         target_id: int = 0,
-    ) -> Session | None:
+    ) -> str | None:
         """Marca a sessão como reautenticada (A-05: armazena também o target_id)."""
         return self.sessions.mark_session_reauthenticated(
-            session_id,
+            session,
             scope=scope,
             reason_hash=self.hash_reason(reason),
             window_minutes=self.reauth_window_minutes,
@@ -539,7 +565,7 @@ class AuthService:
 
     def validate_csrf(self, session: Session, token: str) -> bool:
         """Valida o token CSRF."""
-        return hmac.compare_digest(session.csrf_token, token or "")
+        return bool(token and token.isascii() and hmac.compare_digest(session.csrf_token, token))
 
     def create_setup_token(self, *, source: str) -> str:
         """Cria um token de configuração inicial com validade curta e uso único."""
@@ -577,18 +603,16 @@ class AuthService:
         if any(character not in allowed for character in username):
             raise ValueError("O usuário possui caracteres não permitidos.")
 
-    def _validated_password(self, password: str) -> str:
-        """Valida a senha informada."""
-        self._validate_password(password)
+    def _validated_password(self, password: str, username: str) -> str:
+        validate_new_password(password, username, self.password_denylist)
         return password
 
-    def _validate_password(self, password: str) -> None:
-        """Valida a senha informada, limitando amplificação de PBKDF2 por senha gigante (B-03)."""
-        # 128 caracteres bastam para entropia muito acima do necessário; o teto antigo de
-        # 256 amplificava custo de PBKDF2 por tentativa, dando margem para DoS via senha
-        # longa repetida.
-        if len(password) < 12 or len(password) > 128:
-            raise ValueError("A senha deve possuir entre 12 e 128 caracteres.")
+    def change_password(self, auth: AuthenticatedSession, password: str) -> None:
+        """Exige sessão ainda válida após a confirmação dos dois fatores."""
+        validated = self._validated_password(password, auth.user.username)
+        if self.verify_user_password(auth.user, validated):
+            raise ValueError("A nova senha precisa ser diferente da atual.")
+        self.users.replace_own_password(auth.session, self.security.hash_password(validated))
 
     def _validate_role(self, role: str) -> None:
         """Valida o papel informado."""

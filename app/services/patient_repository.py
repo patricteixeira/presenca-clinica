@@ -10,14 +10,28 @@ from typing import Iterator
 
 from app.config import DATABASE_PATH
 from app.database import DatabaseIntegrityError, get_connection, init_database
-from app.models import Patient, RadiotherapyProcedure
-from app.services.auth_common import _as_timestamp
+from app.models import AttendanceCandidate, Patient, PatientSummary, RadiotherapyProcedure
+from app.services.auth_common import UNASSIGNED_UNIT_SENTINEL, _as_timestamp
 from app.services.data_protection import DataProtector
 from app.services.patient_lookup_index import PatientLookupIndex
 from app.services.patient_storage_migrator import PatientStorageMigrator
 
 
-@dataclass(frozen=True)
+# Identificadores SQL constantes, independentes dos valores do formulário.
+_SCOPE = "id, created_at, updated_at, unit_id, is_active, anonymized_at"
+_SHEET = (_SCOPE + ", full_name, medical_record, birth_date, attendance, appointment_datetime, city, doctor, "
+          "bed, same_registration, cns, sex, marital_status, district, state, apac_number, apac_validity")
+_PATIENT_COLUMNS = {
+    "scope": _SCOPE,
+    "receipt": _SCOPE + ", full_name, document_id, medical_record",
+    "history": _SCOPE + ", full_name, document_id, medical_record, phone, birth_date, photo_data",
+    "sheet": _SHEET,
+    "edit": _SHEET + ", document_id, phone, notes, photo_data",
+    "full": _SHEET + ", document_id, phone, notes, photo_data, biometric_template",
+}
+
+
+@dataclass(frozen=True, repr=False)
 class PatientWriteData:
     """Campos normalizados do paciente prontos para persistência criptografada."""
 
@@ -75,7 +89,7 @@ class PatientRepository:
         self.migrate_name_trigrams()
 
     @contextmanager
-    def patient_operation_lock(self, patient_id: int) -> Iterator[None]:
+    def patient_operation_lock(self, patient_id: int, *, viewer_unit_id: int | None = None) -> Iterator[None]:
         """Serializa operações concorrentes sobre o mesmo paciente (A-01).
 
         Usa apenas `pg_advisory_xact_lock(patient_id)` — um lock cooperativo por id que
@@ -91,13 +105,17 @@ class PatientRepository:
         Outros pacientes seguem em paralelo (lock é por id).
         """
         with get_connection(database_path=self.database_path) as connection:
+            # A cópia coordenada detém o bloqueio exclusivo até terminar o dump e o acervo.
+            connection.execute("SELECT pg_advisory_xact_lock_shared(842130, 1)")
             connection.execute("SELECT pg_advisory_xact_lock(%s)", (patient_id,))
             row = connection.execute(
-                "SELECT is_active FROM patients WHERE id = %s",
+                "SELECT is_active, unit_id FROM patients WHERE id = %s",
                 (patient_id,),
             ).fetchone()
             if row is None:
                 raise ValueError("Paciente não encontrado.")
+            if viewer_unit_id is not None and (row["unit_id"] or UNASSIGNED_UNIT_SENTINEL) != viewer_unit_id:
+                raise PermissionError("A unidade do cadastro foi alterada.")
             if not row["is_active"]:
                 raise ValueError("O paciente já foi removido do fluxo operacional.")
             yield
@@ -128,29 +146,56 @@ class PatientRepository:
         offset: int = 0,
         viewer_unit_id: int | None = None,
     ) -> tuple[list[Patient], int]:
-        """Retorna uma página de pacientes.
+        """Página completa para os consumidores internos que precisam do cadastro."""
+        ids, total = self._page_patient_ids(search, limit, offset, viewer_unit_id)
+        return self._load_patients_by_ids(ids, viewer_unit_id), total
 
-        A-08: viewer_unit_id!=None restringe a listagem a pacientes desta unidade
-        ou sem unidade atribuída (legado/irrestrito).
-        """
+    def _page_patient_ids(
+        self, search: str, limit: int | None, offset: int, viewer_unit_id: int | None,
+    ) -> tuple[list[int], int]:
         term = search.strip().casefold()
         if not term:
-            patient_ids, total = self._list_active_patient_ids_by_name(
-                limit=limit,
-                offset=offset,
-                viewer_unit_id=viewer_unit_id,
-            )
-            return self._load_patients_by_ids(patient_ids), total
+            return self._list_active_patient_ids_by_name(limit=limit, offset=offset, viewer_unit_id=viewer_unit_id)
+        ids = self._patient_ids_for_search(term, viewer_unit_id=viewer_unit_id)
+        start = max(0, offset)
+        end = None if limit is None else start + max(1, limit)
+        return ids[start:end], len(ids)
 
-        patient_ids = self._patient_ids_for_search(term, viewer_unit_id=viewer_unit_id)
-        total = len(patient_ids)
-        safe_offset = max(0, offset)
-        if limit is None:
-            page_ids = patient_ids[safe_offset:]
-        else:
-            safe_limit = max(1, limit)
-            page_ids = patient_ids[safe_offset : safe_offset + safe_limit]
-        return self._load_patients_by_ids(page_ids), total
+    def page_patient_summaries(
+        self, *, search: str, limit: int, offset: int, viewer_unit_id: int | None,
+    ) -> tuple[list[PatientSummary], int]:
+        """Evita transferir e decifrar dados que a listagem não exibe."""
+        ids, total = self._page_patient_ids(search, limit, offset, viewer_unit_id)
+        if not ids:
+            return [], total
+        with get_connection(database_path=self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT id, full_name, document_id, medical_record, birth_date, phone, updated_at,
+                       COALESCE(photo_data, '') <> '' AS has_photo,
+                       COALESCE(biometric_template, '') <> '' AS has_biometrics
+                FROM patients WHERE is_active AND id = ANY(%s)
+                  AND (%s::integer IS NULL OR unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))
+                """,
+                (ids, viewer_unit_id, viewer_unit_id),
+            ).fetchall()
+        procedures = self._procedures_by_patient([row["id"] for row in rows])
+        summaries = {row["id"]: self._patient_summary(row, procedures.get(row["id"], ())) for row in rows}
+        return [summaries[key] for key in ids if key in summaries], total
+
+    def _patient_summary(self, row, procedures: tuple[RadiotherapyProcedure, ...]) -> PatientSummary:
+        return PatientSummary(
+            id=row["id"],
+            full_name=self._decrypt_field("full_name", row["full_name"]) or "",
+            document_id=self._decrypt_field("document_id", row["document_id"]) or "",
+            medical_record=self._decrypt_field("medical_record", row["medical_record"]) or "",
+            birth_date=self._decrypt_field("birth_date", row["birth_date"]) or "",
+            phone=self._decrypt_field("phone", row["phone"]) or "",
+            updated_at=row["updated_at"],
+            procedures=procedures,
+            has_photo=row["has_photo"],
+            has_biometrics=row["has_biometrics"],
+        )
 
     def count_patients(self, *, search: str = "", viewer_unit_id: int | None = None) -> int:
         """Conta os pacientes cadastrados conforme o filtro informado."""
@@ -159,7 +204,7 @@ class PatientRepository:
             if viewer_unit_id is not None:
                 with get_connection(database_path=self.database_path) as connection:
                     row = connection.execute(
-                        "SELECT COUNT(*) AS total FROM patients WHERE is_active = TRUE AND (unit_id = %s OR unit_id IS NULL)",
+                        "SELECT COUNT(*) AS total FROM patients WHERE is_active = TRUE AND (unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))",
                         (viewer_unit_id,),
                     ).fetchone()
             else:
@@ -168,7 +213,7 @@ class PatientRepository:
                         "SELECT COUNT(*) AS total FROM patients WHERE is_active = TRUE"
                     ).fetchone()
             return int(row["total"]) if row else 0
-        _, total = self.page_patients(search=term, limit=1, offset=0, viewer_unit_id=viewer_unit_id)
+        _, total = self._page_patient_ids(term, 1, 0, viewer_unit_id)
         return total
 
     def count_patients_with_biometrics(self, *, viewer_unit_id: int | None = None) -> int:
@@ -176,7 +221,7 @@ class PatientRepository:
         unit_clause = ""
         parameters: tuple[object, ...] = ()
         if viewer_unit_id is not None:
-            unit_clause = " AND (unit_id = %s OR unit_id IS NULL)"
+            unit_clause = " AND (unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))"
             parameters = (viewer_unit_id,)
         with get_connection(database_path=self.database_path) as connection:
             row = connection.execute(
@@ -192,20 +237,51 @@ class PatientRepository:
             ).fetchone()
         return int(row["total"]) if row else 0
 
-    def list_patients_with_biometrics(self, *, viewer_unit_id: int | None = None) -> list[Patient]:
-        """Lista apenas os pacientes que já possuem biometria cadastrada."""
-        return self._load_patients_by_ids(
-            self._list_active_patient_ids_with_biometrics(viewer_unit_id=viewer_unit_id)
-        )
-
-    def get_patient(self, patient_id: int) -> Patient | None:
-        """Obtém o paciente."""
+    def get_attendance_candidate(
+        self, patient_id: int, *, viewer_unit_id: int | None = None,
+    ) -> AttendanceCandidate | None:
+        """Filtra por unidade e biometria antes de abrir os identificadores do paciente escolhido."""
         with get_connection(database_path=self.database_path) as connection:
             row = connection.execute(
-                "SELECT * FROM patients WHERE id = %s",
-                (patient_id,),
+                """
+                SELECT id, full_name, document_id, medical_record FROM patients
+                WHERE id = %s AND is_active AND biometric_template IS NOT NULL AND biometric_template <> ''
+                  AND (%s::integer IS NULL OR unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))
+                """,
+                (patient_id, viewer_unit_id, viewer_unit_id),
             ).fetchone()
-        return self._row_to_patient(row) if row else None
+        return self._attendance_candidate(row) if row else None
+
+    def _attendance_candidate(self, row) -> AttendanceCandidate:
+        return AttendanceCandidate(
+            id=row["id"],
+            full_name=self._decrypt_field("full_name", row["full_name"]) or "",
+            document_id=self._decrypt_field("document_id", row["document_id"]) or "",
+            medical_record=self._decrypt_field("medical_record", row["medical_record"]) or "",
+        )
+
+    def get_patient(self, patient_id: int, *, purpose: str = "full", viewer_unit_id: int | None = None) -> Patient | None:
+        """A projeção vem da aplicação. O escopo é conferido antes de abrir qualquer campo."""
+        columns = _PATIENT_COLUMNS[purpose]
+        with get_connection(database_path=self.database_path) as connection:
+            row = connection.execute(
+                f"SELECT {columns} FROM patients WHERE id = %s", (patient_id,)
+            ).fetchone()
+        if not row:
+            return None
+        if viewer_unit_id is not None and (row["unit_id"] or UNASSIGNED_UNIT_SENTINEL) != viewer_unit_id:
+            raise PermissionError("Cadastro fora da unidade autorizada.")
+        procedures = self._procedures_by_patient([patient_id]) if purpose in ("full", "edit", "sheet") else {}
+        return self._row_to_patient(row, procedures.get(patient_id, ()))
+
+    def verification_template(self, patient_id: int) -> str:
+        """Somente sob o bloqueio do paciente, depois de validar unidade e estado."""
+        with get_connection(self.database_path) as db:
+            row = db.execute("SELECT biometric_template FROM patients WHERE id = %s AND is_active",
+                             (patient_id,)).fetchone()
+        if not row or not row["biometric_template"]:
+            raise ValueError("O paciente selecionado ainda não possui biometria cadastrada.")
+        return self._decrypt_field("biometric_template", row["biometric_template"]) or ""
 
     def create_patient(self, patient_data: PatientWriteData) -> Patient:
         """Persiste um novo paciente depois de garantir CPF/documento e prontuário/laudo únicos."""
@@ -584,27 +660,25 @@ class PatientRepository:
             ),
         )
 
-    def _patient_procedures(self, patient_id: int | None) -> tuple[RadiotherapyProcedure, ...]:
-        """Carrega os procedimentos vinculados ao paciente."""
-        if patient_id is None:
-            return ()
+    def _procedures_by_patient(self, ids: list[int]) -> dict[int, tuple[RadiotherapyProcedure, ...]]:
+        """Carrega os procedimentos da página em lote, na ordem do cadastro."""
+        if not ids:
+            return {}
         with get_connection(database_path=self.database_path) as connection:
             rows = connection.execute(
                 """
-                SELECT
-                    radiotherapy_procedures.code,
-                    radiotherapy_procedures.name
-                FROM patient_radiotherapy_procedures
-                INNER JOIN radiotherapy_procedures
-                    ON radiotherapy_procedures.code = patient_radiotherapy_procedures.procedure_code
-                WHERE patient_radiotherapy_procedures.patient_id = %s
-                ORDER BY patient_radiotherapy_procedures.position ASC,
-                         radiotherapy_procedures.display_order ASC,
-                         radiotherapy_procedures.code ASC
+                SELECT link.patient_id, proc.code, proc.name
+                FROM patient_radiotherapy_procedures AS link
+                JOIN radiotherapy_procedures AS proc ON proc.code = link.procedure_code
+                WHERE link.patient_id = ANY(%s)
+                ORDER BY link.patient_id, link.position, proc.display_order, proc.code
                 """,
-                (patient_id,),
+                (ids,),
             ).fetchall()
-        return tuple(self._row_to_procedure(row) for row in rows)
+        grouped: dict[int, list[RadiotherapyProcedure]] = {}
+        for row in rows:
+            grouped.setdefault(row["patient_id"], []).append(self._row_to_procedure(row))
+        return {key: tuple(values) for key, values in grouped.items()}
 
     @staticmethod
     def _row_to_procedure(row) -> RadiotherapyProcedure:
@@ -614,41 +688,42 @@ class PatientRepository:
             name=row["name"],
         )
 
-    def _row_to_patient(self, row) -> Patient:
+    def _row_to_patient(self, row, procedures: tuple[RadiotherapyProcedure, ...]) -> Patient:
         """Converte uma linha do banco em paciente."""
+        def opened(field: str) -> str:
+            return (self._decrypt_field(field, row[field]) or "") if field in row else ""
+
         return Patient(
             id=row["id"],
-            full_name=self._decrypt_field("full_name", row["full_name"]) or "",
-            document_id=self._decrypt_field("document_id", row["document_id"]) or "",
-            medical_record=self._decrypt_field("medical_record", row["medical_record"]) or "",
-            attendance=self._decrypt_field("attendance", row["attendance"]) or "",
-            city=self._decrypt_field("city", row["city"]) or "",
-            district=self._decrypt_field("district", row["district"]) or "",
-            state=self._decrypt_field("state", row["state"]) or "",
-            doctor=self._decrypt_field("doctor", row["doctor"]) or "",
-            bed=self._decrypt_field("bed", row["bed"]) or "",
-            appointment_datetime=self._decrypt_field("appointment_datetime", row["appointment_datetime"]) or "",
-            same_registration=self._decrypt_field("same_registration", row["same_registration"]) or "",
-            cns=self._decrypt_field("cns", row["cns"]) or "",
-            sex=self._decrypt_field("sex", row["sex"]) or "",
-            marital_status=self._decrypt_field("marital_status", row["marital_status"]) or "",
-            apac_number=self._decrypt_field("apac_number", row["apac_number"]) or "",
-            apac_validity=self._decrypt_field("apac_validity", row["apac_validity"]) or "",
-            birth_date=self._decrypt_field("birth_date", row["birth_date"]) or "",
-            phone=self._decrypt_field("phone", row["phone"]) or "",
-            notes=self._decrypt_field("notes", row["notes"]) or "",
-            biometric_template=self._decrypt_field(
-                "biometric_template",
-                row["biometric_template"],
-            ),
-            photo_data=self._decrypt_field("photo_data", row["photo_data"]) or "",
+            full_name=opened("full_name"),
+            document_id=opened("document_id"),
+            medical_record=opened("medical_record"),
+            attendance=opened("attendance"),
+            city=opened("city"),
+            district=opened("district"),
+            state=opened("state"),
+            doctor=opened("doctor"),
+            bed=opened("bed"),
+            appointment_datetime=opened("appointment_datetime"),
+            same_registration=opened("same_registration"),
+            cns=opened("cns"),
+            sex=opened("sex"),
+            marital_status=opened("marital_status"),
+            apac_number=opened("apac_number"),
+            apac_validity=opened("apac_validity"),
+            birth_date=opened("birth_date"),
+            phone=opened("phone"),
+            notes=opened("notes"),
+            biometric_template=self._decrypt_field("biometric_template", row["biometric_template"])
+            if "biometric_template" in row else None,
+            photo_data=opened("photo_data"),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             is_active=bool(row["is_active"]) if "is_active" in row.keys() else True,
             anonymized_at=((row["anonymized_at"] or "") or None)
             if "anonymized_at" in row.keys()
             else None,
-            procedures=self._patient_procedures(row["id"]),
+            procedures=procedures,
             unit_id=int(row["unit_id"]) if "unit_id" in row.keys() and row["unit_id"] is not None else None,
         )
 
@@ -666,7 +741,7 @@ class PatientRepository:
                     SELECT id
                     FROM patients
                     WHERE is_active = TRUE
-                      AND (unit_id = %s OR unit_id IS NULL)
+                      AND (unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))
                       AND (
                         document_id_lookup = %s
                         OR medical_record_lookup = %s
@@ -721,7 +796,7 @@ class PatientRepository:
                     SELECT id, full_name
                     FROM patients
                     WHERE is_active = TRUE
-                      AND (unit_id = %s OR unit_id IS NULL)
+                      AND (unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))
                       AND full_name_trigrams @> %s::TEXT[]
                     ORDER BY id DESC
                     """,
@@ -750,21 +825,21 @@ class PatientRepository:
         matches.sort(key=lambda item: (self._patient_name_sort_key(item[0]), item[1]))
         return [patient_id for _, patient_id in matches]
 
-    def _load_patients_by_ids(self, patient_ids: list[int]) -> list[Patient]:
-        """Carrega pacientes por identificadores."""
+    def _load_patients_by_ids(self, patient_ids: list[int], viewer_unit_id: int | None) -> list[Patient]:
+        """Confere o escopo novamente ao ler a página selecionada."""
         if not patient_ids:
             return []
-        placeholders = ",".join("%s" for _ in patient_ids)
         with get_connection(database_path=self.database_path) as connection:
             rows = connection.execute(
-                f"SELECT * FROM patients WHERE id IN ({placeholders})",
-                tuple(patient_ids),
+                """
+                SELECT * FROM patients WHERE is_active AND id = ANY(%s)
+                  AND (%s::integer IS NULL OR unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))
+                """,
+                (patient_ids, viewer_unit_id, viewer_unit_id),
             ).fetchall()
-        patients_by_id = {
-            int(row["id"]): self._row_to_patient(row)
-            for row in rows
-        }
-        return [patients_by_id[patient_id] for patient_id in patient_ids if patient_id in patients_by_id]
+        procedures = self._procedures_by_patient([row["id"] for row in rows])
+        patients = {row["id"]: self._row_to_patient(row, procedures.get(row["id"], ())) for row in rows}
+        return [patients[key] for key in patient_ids if key in patients]
 
     def _list_active_patient_ids_by_name(
         self,
@@ -775,7 +850,7 @@ class PatientRepository:
     ) -> tuple[list[int], int]:
         """Lista identificadores ativos em ordem alfabética pelo nome descriptografado.
 
-        A-08: viewer_unit_id!=None restringe ao conjunto desta unidade + sem unidade.
+        A-08: viewer_unit_id!=None restringe ao conjunto da unidade indicada.
         """
         if viewer_unit_id is not None:
             with get_connection(database_path=self.database_path) as connection:
@@ -784,7 +859,7 @@ class PatientRepository:
                     SELECT id, full_name
                     FROM patients
                     WHERE is_active = TRUE
-                      AND (unit_id = %s OR unit_id IS NULL)
+                      AND (unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))
                     """,
                     (viewer_unit_id,),
                 ).fetchall()
@@ -825,30 +900,3 @@ class PatientRepository:
             for character in decomposed
             if not unicodedata.combining(character)
         )
-
-    def _list_active_patient_ids_with_biometrics(
-        self,
-        *,
-        viewer_unit_id: int | None = None,
-    ) -> list[int]:
-        """Lista pacientes com biometria ativa sem varredura com descriptografia prévia."""
-
-        unit_clause = ""
-        parameters: tuple[object, ...] = ()
-        if viewer_unit_id is not None:
-            unit_clause = " AND (unit_id = %s OR unit_id IS NULL)"
-            parameters = (viewer_unit_id,)
-        with get_connection(database_path=self.database_path) as connection:
-            rows = connection.execute(
-                f"""
-                SELECT id
-                FROM patients
-                WHERE is_active = TRUE
-                  AND biometric_template IS NOT NULL
-                  AND biometric_template != ''
-                  {unit_clause}
-                ORDER BY id DESC
-                """,
-                parameters,
-            ).fetchall()
-        return [int(row["id"]) for row in rows]

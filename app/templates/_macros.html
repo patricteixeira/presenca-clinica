@@ -4,9 +4,31 @@
 <div class="page-stat"><span>{{ label }}</span><strong>{{ value }}</strong></div>
 {%- endmacro -%}
 
-{%- macro metric(title, value, caption) -%}
-<article class="metric"><div class="eyebrow">{{ title }}</div><div class="metric-value">{{ value }}</div><div class="muted">{{ caption }}</div></article>
-{%- endmacro -%}
+{% macro patient_search(csrf, search="", can_create=false) -%}
+<form class="lookup" method="post" action="/patients/search" role="search" aria-label="Buscar paciente" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+  <label class="lookup-input">
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+    </svg>
+    <input type="search" aria-label="Nome, CPF ou prontuário" name="q" value="{{ search }}" placeholder="Nome, CPF ou prontuário" maxlength="120" autocomplete="off" spellcheck="false" required>
+  </label>
+  <button type="submit">Buscar paciente</button>
+  {% if can_create %}<a class="ghost" href="/patients/new"><span aria-hidden="true">＋</span> Cadastrar paciente</a>{% endif %}
+</form>
+{%- endmacro %}
+
+{% macro sample_input(manual, editing=false) -%}
+{% if manual %}
+<label>
+  <span>Amostra de teste <small class="demo-tag">Simulação</small></span>
+  <input type="password" name="biometric_sample" autocomplete="new-password" spellcheck="false"{% if not editing %} required{% endif %} aria-describedby="sample-help">
+</label>
+<p id="sample-help" class="field-hint">{% if editing %}Deixe em branco para manter a amostra cadastrada.{% else %}Use um código fictício de pelo menos 4 caracteres. Repita o código na confirmação.{% endif %} Não use dados reais.</p>
+{% else %}
+<p role="status">Captura indisponível até a integração do leitor. A entrada manual está desativada.</p>
+{% endif %}
+{%- endmacro %}
 
 {%- macro page_header(eyebrow, title, description, aside="") -%}
         <section class="page-header">
@@ -19,8 +41,8 @@
         </section>
 {%- endmacro -%}
 
-{%- macro text_input(label, name, value, placeholder, hint="", autocomplete="off") -%}
-<label><span>{{ label }}</span><input type="text" name="{{ name }}" value="{{ value }}" placeholder="{{ placeholder }}" autocomplete="{{ autocomplete }}">{% if hint %}<div class="field-hint">{{ hint }}</div>{% endif %}</label>
+{%- macro text_input(label, name, value, placeholder, hint="", autocomplete="off", required=false) -%}
+<label><span>{{ label }}</span><input type="text" name="{{ name }}" value="{{ value }}" placeholder="{{ placeholder }}" autocomplete="{{ autocomplete }}"{% if required %} required{% endif %}>{% if hint %}<div class="field-hint">{{ hint }}</div>{% endif %}</label>
 {%- endmacro -%}
 
 {%- macro textarea(label, name, value, placeholder) -%}
@@ -28,7 +50,7 @@
 {%- endmacro -%}
 
 {%- macro pagination(ctx) -%}
-{% if ctx %}<div class="page-nav">{% if ctx.previous_href %}<a href="{{ ctx.previous_href|safe }}">Anterior</a>{% endif %}<span>Página {{ ctx.page }} de {{ ctx.total_pages }}</span>{% if ctx.next_href %}<a href="{{ ctx.next_href|safe }}">Próxima</a>{% endif %}</div>{% endif %}
+{% if ctx %}<div class="page-nav">{% if ctx.previous_href %}<a href="{{ ctx.previous_href }}">Anterior</a>{% endif %}<span>Página {{ ctx.page }} de {{ ctx.total_pages }}</span>{% if ctx.next_href %}<a href="{{ ctx.next_href }}">Próxima</a>{% endif %}</div>{% endif %}
 {%- endmacro -%}
 
 {%- macro role_options(selected_role, options) -%}

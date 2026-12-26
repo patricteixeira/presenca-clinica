@@ -23,6 +23,7 @@ from app.config import (
     APP_TRUSTED_PROXY_CIDRS,
     APP_TRUST_PROXY_HEADERS,
     MAX_FORM_BYTES,
+    COOKIE_PREFIX,
     SESSION_COOKIE_NAME,
 )
 
@@ -35,7 +36,7 @@ __all__ = [
     "APP_TRUSTED_PROXY_CIDRS",
 ]
 
-LOGIN_CSRF_COOKIE_NAME = "presenca_clinica_login_csrf"
+LOGIN_CSRF_COOKIE_NAME = COOKIE_PREFIX + "presenca_clinica_login_csrf"
 LOGIN_CSRF_MAX_AGE = 600
 
 
@@ -167,6 +168,8 @@ def host_matches_public_base_url(environ: dict[str, Any]) -> bool:
 
 
 def _build_cookie(name: str, token: str, *, is_secure: bool, delete: bool, max_age: int | None) -> str:
+    if len((name + token).encode("utf-8")) > 4096:
+        raise ValueError("Cookie acima do limite.")
     jar = cookies.SimpleCookie()
     jar[name] = token or ""
     jar[name]["httponly"] = True
@@ -215,7 +218,7 @@ def validate_login_csrf(auth_service: Any, environ: dict[str, Any], form_token: 
     clean_form = (form_token or "").strip()
     if not cookie_token or not clean_form:
         return False
-    if not hmac.compare_digest(cookie_token, clean_form):
+    if not clean_form.isascii() or not cookie_token.isascii() or not hmac.compare_digest(cookie_token, clean_form):
         return False
     try:
         nonce, signature = cookie_token.rsplit(".", 1)
@@ -225,13 +228,16 @@ def validate_login_csrf(auth_service: Any, environ: dict[str, Any], form_token: 
     return hmac.compare_digest(signature, expected)
 
 
-def security_headers(*, is_secure_request: bool, allow_camera: bool = False) -> list[tuple[str, str]]:
+def security_headers(*, is_secure_request: bool, allow_camera: bool = False, nonce: str = "") -> list[tuple[str, str]]:
     """Monta os cabeçalhos de segurança padrão."""
+    scripts = f"'nonce-{nonce}'" if nonce else "'none'"
     camera_policy = "camera=(self)" if allow_camera else "camera=()"
     headers = [
         ("Cache-Control", "no-store, max-age=0"),
         ("Pragma", "no-cache"),
         ("X-Frame-Options", "DENY"),
+        ("Cross-Origin-Resource-Policy", "same-origin"),
+        ("Cross-Origin-Opener-Policy", "same-origin"),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
         ("Permissions-Policy", f"geolocation=(), {camera_policy}, microphone=()"),
@@ -245,8 +251,8 @@ def security_headers(*, is_secure_request: bool, allow_camera: bool = False) -> 
             "form-action 'self'; "
             "img-src 'self' data:; "
             "object-src 'none'; "
-            "script-src 'self'; "
-            "style-src 'self'",
+            f"script-src {scripts}; "
+            "style-src 'self'; report-uri /csp-report",
         ),
     ]
     if is_secure_request:

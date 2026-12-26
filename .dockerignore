@@ -21,6 +21,7 @@ backups/
 *.brec
 *.dump
 *.sql
+!scripts/grant_runtime.sql
 *.bak
 *.db-*
 dist/

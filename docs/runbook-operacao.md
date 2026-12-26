@@ -6,10 +6,10 @@ da aplicação e resposta a incidentes. A implantação inicial está descrita e
 (Linux + Docker) e em `docs/implantacao-local.md` (Windows). O procedimento detalhado de
 backup e restauração está em `scripts/BACKUP-RESTORE.md`.
 
-O cenário de referência deste runbook é o recomendado para produção: **Linux com Docker
-Compose** (serviços `app` e `db`), criptografia em repouso com envelope de software
-AES-256-GCM (`APP_ENCRYPTION_BACKEND=software`). Onde o procedimento difere no Windows,
-há uma nota específica.
+Os exemplos de Docker Compose servem à **demonstração local** com dados
+fictícios. Para o perfil de produção, aplicar as condições de [implantação](../DEPLOY.md)
+e os [controles de operação](processos-cis-v8.md), inclusive credenciais
+separadas para preparação, execução, monitoramento e recuperação.
 
 ---
 
@@ -26,43 +26,25 @@ A `APP_SECRET_KEY` é o segredo central do sistema. Dela dependem, ao mesmo temp
 
 ### 1.1. Como gerar
 
-Gere uma chave de 32 bytes (64 caracteres hexadecimais):
-
-```bash
-python -c "import secrets; print(secrets.token_hex(32))"
-```
-
-Cole o valor em `APP_SECRET_KEY=` no arquivo `.env` do servidor. Em produção
-(`APP_ENV=production`), a variável é obrigatória: se estiver vazia, a aplicação se recusa
-a subir, com o erro *“APP_SECRET_KEY é obrigatória em produção para proteger as
-sessões.”* (falha segura).
+O gestor de segredos deve gerar 32 bytes aleatórios e fornecer o resultado
+em 64 caracteres hexadecimais. Use uma chave por ambiente. Não exiba o
+valor no console, em registros ou em documentação.
 
 ### 1.2. Onde guardar
 
-- **No servidor:** apenas no `.env` real (que não é versionado), com permissão de leitura
-  restrita ao usuário que opera o Docker Compose.
-- **Cópia de custódia:** em **cofre de credenciais** (cofre de senhas corporativo
-  ou envelope físico lacrado sob dupla custódia). Registre quem tem acesso.
-- **Nunca:** no repositório Git, dentro da imagem Docker (o `.dockerignore` já exclui o
-  `.env`), em e-mail, em chat ou em documentos compartilhados.
-
-> **Fallback local (`data/app_secret.key`):** fora de produção, se `APP_SECRET_KEY` estiver
-> vazia, a aplicação gera um segredo local em `data/app_secret.key`. No Docker Compose esse
-> arquivo viveria no volume `presenca_data`. **Em produção, sempre defina `APP_SECRET_KEY`
-> explicitamente no `.env`** — e, se por algum motivo o arquivo `data/app_secret.key`
-> existir, trate-o com a mesma criticidade da chave.
+Injete `APP_SECRET_KEY` no processo autorizado ou forneça `APP_SECRET_KEY_FILE`
+em arquivo privado montado fora do código. Use só uma das formas. A chave
+de desenvolvimento em `data/app_secret.key` também precisa de proteção.
+Não inclua chave no Git, na imagem ou nas tarefas de recuperação.
 
 ### 1.3. Backup da chave
 
-A chave deve ser respaldada **no mesmo ciclo dos dumps do banco, porém em cofre separado**:
-
-- O dump do PostgreSQL (seção 2) **não contém** a chave — os scripts de backup avisam isso
-  explicitamente na saída.
-- Um dump sem a chave correspondente é um backup **inútil para os campos de PII**: os valores
-  `enc:v2:sw:...` não decifram.
-- Um dump junto com a chave no mesmo lugar anula a cifra: quem obtiver o pacote lê tudo.
-- Portanto: dump em um repositório de backup; chave no cofre institucional. Os dois
-  atualizados no mesmo ciclo, guardados separados.
+Guarde a chave da aplicação e a chave de cópia no cofre, com permissões
+independentes e histórico de acesso. Para cada conjunto, registre em
+inventário restrito quais versões e contextos são necessários à recuperação.
+Nenhuma chave deve acompanhar o pacote. A verificação do pacote usa apenas
+a chave da cópia. A conferência clínica posterior usa apenas os segredos da
+aplicação e, quando aplicável, o contexto DPAPI.
 
 ### 1.4. Aviso central: a chave é permanente
 
@@ -96,8 +78,8 @@ no ambiente antigo**. Passos:
 2. **Contenha:** restrinja o acesso de rede à aplicação e ao banco. A chave sozinha não dá
    acesso ao banco, mas quem tiver a chave **e** um dump (ou acesso ao banco) decifra todo o
    PII e pode forjar sessões e eventos de auditoria.
-3. **Prepare o ambiente novo:** servidor/containers novos, banco PostgreSQL vazio, `.env`
-   novo com uma `APP_SECRET_KEY` recém-gerada (seção 1.1) e senhas novas de banco.
+3. **Prepare o ambiente novo:** servidor isolado, banco PostgreSQL vazio,
+   chave de aplicação nova (seção 1.1) e certificados novos de banco.
 4. **Decifre no ambiente antigo:** o ambiente antigo, com a chave antiga ainda configurada,
    é o único lugar onde os dados decifram. **Não existe ferramenta automatizada de
    exportação/recifragem** — esta é a limitação central. Na prática, a migração exige apoio
@@ -105,8 +87,8 @@ no ambiente antigo**. Passos:
    ambiente antigo) ou o recadastro manual dos pacientes ativos no ambiente novo.
 5. **Recadastre no ambiente novo:** pacientes reinseridos passam a ser cifrados com a chave
    nova; a coleta biométrica precisa ser refeita conforme o fluxo normal de cadastro.
-6. **Arquive o ambiente antigo:** gere um último dump, guarde-o com a chave antiga (agora
-   apenas para fins de auditoria histórica) em mídia isolada, e desative o ambiente.
+6. **Arquive o ambiente antigo:** preserve uma cópia em mídia isolada e mantenha a chave
+   antiga em cofre separado sob acesso de auditoria. Desative o ambiente.
 7. **Invalide credenciais colaterais:** senhas do PostgreSQL, senha do administrador da
    aplicação e quaisquer credenciais que circularam junto com a chave.
 
@@ -119,153 +101,48 @@ no ambiente antigo**. Passos:
 
 ## 2. Backup agendado
 
-### 2.1. O que entra e o que não entra no dump
+### 2.1. Escopo e frequência
 
-O script de backup gera um dump SQL puro do PostgreSQL (restaurável com `psql`). Ele **não
-inclui**:
+Agendar diariamente `scripts.recovery_set backup` em janela de baixa atividade.
+A tarefa pode atrasar gravações clínicas enquanto lê o volume e gera o dump.
+Medir o impacto na instalação. Usar o [procedimento de cópia coordenada](../scripts/BACKUP-RESTORE.md)
+com banco e recibos, identidade específica, mídia protegida e chave de cópia
+independente. Não registrar segredos em argumentos ou logs.
 
-- a `APP_SECRET_KEY` (nem `data/app_secret.key`) — ver seção 1.3;
-- a pasta `exports/` — comprovantes de atendimento cifrados (`.brec`), que no Compose vivem
-  no volume `presenca_exports`.
+### 2.2. Linux
 
-Esses dois itens são respaldados **no mesmo ciclo**, mas em destinos separados: a chave no
-cofre (raramente muda), o `exports/` junto do dump.
+Adaptar o [serviço](../scripts/systemd/presenca-backup.service) e o
+[temporizador](../scripts/systemd/presenca-backup.timer) ao host autorizado.
+Provisionar a conta sem login, clientes PostgreSQL, certificados e caminhos.
+Restringir `/etc/presenca/backup.env` à administração ou provisioná-lo
+a partir do cofre. Validar as permissões de leitura de todos os recibos e
+de escrita só no destino. O modelo diário recupera execuções perdidas, admite
+até dez minutos de atraso aleatório e limita a execução a uma hora.
+Antes de habilitar, testar inclusive falha e atraso. Nenhum agendamento
+é instalado pela aplicação.
 
-### 2.2. Agendamento no Linux (cron)
+### 2.3. Windows e monitoramento
 
-Pré-requisito: o script `scripts/backup_postgres.sh` roda **no host** e precisa de `pg_dump`
-e de acesso TCP ao banco. Como o `docker-compose.yml` não publica a porta do PostgreSQL por
-padrão, descomente no compose a publicação em loopback (`127.0.0.1:5432:5432`, já indicada
-em comentário no próprio arquivo) — nunca publique a porta na rede. Alternativa sem publicar
-a porta: executar `pg_dump` dentro do container `db` (o dump sai por `stdout`); o wrapper
-abaixo assume o caminho com a porta em loopback, que reaproveita o script versionado.
+No Agendador de Tarefas usar conta dedicada, ambiente virtual, pasta do
+projeto e os mesmos argumentos de cópia com caminhos absolutos. Conferir
+ACL e custódia do DPAPI quando aplicável. Nos dois sistemas, exigir código
+zero, JSON com `sucesso` verdadeiro, `verify` no destino e alerta independente
+por erro, falta de execução, espaço baixo ou duração anormal. Ensaiar a
+entrega do alerta ao plantão. Preservar a última cópia válida.
 
-Crie o wrapper `/opt/presenca-clinica/scripts/backup-diario.sh` (ajuste o caminho do projeto
-e o DSN; o arquivo contém a senha do banco — `chmod 700` e dono restrito):
+### 2.4. Retenção
 
-```bash
-#!/usr/bin/env bash
-# Backup diário do Presença Clínica: dump do PostgreSQL + cópia de exports/.
-# Agendado via cron (ver linha abaixo). Qualquer falha aborta com erro no log.
-set -euo pipefail
-
-cd /opt/presenca-clinica
-
-# DSN alcançável a partir do host (porta 5432 publicada em 127.0.0.1 no compose).
-export PRESENCA_DATABASE_URL="postgresql://presenca:SENHA@127.0.0.1:5432/presenca_clinica"
-
-# O script imprime na primeira linha a pasta criada (backups/postgresql-<timestamp>).
-DESTINO="$(./scripts/backup_postgres.sh | head -n 1)"
-
-# Verificação de sucesso: o dump existe e não está vazio.
-test -s "${DESTINO}/backup_postgresql.sql"
-
-# Copia os comprovantes cifrados do volume exports/ do container `app`.
-docker compose cp app:/app/exports "${DESTINO}/exports"
-
-echo "OK $(date -Is) ${DESTINO}"
-```
-
-Agende às 02:00, todos os dias, no `crontab` do usuário que opera o Compose (`crontab -e`):
-
-```cron
-0 2 * * * /opt/presenca-clinica/scripts/backup-diario.sh >> /var/log/presenca-backup.log 2>&1
-```
-
-**Conferência diária:** a última linha de `/var/log/presenca-backup.log` deve começar com
-`OK` e a data corrente. Se não começar, trate como falha de backup no mesmo dia (a rotina
-usa `set -euo pipefail`, então qualquer erro interrompe antes do `OK`).
-
-### 2.3. Agendamento no Windows (schtasks)
-
-Crie o wrapper `C:\presenca-clinica\scripts\backup-diario.ps1` (contém o DSN com senha —
-restrinja a ACL do arquivo ao usuário da tarefa):
-
-```powershell
-# Backup diário do Presença Clínica (Windows): dump do PostgreSQL + cópia de exports\.
-$ErrorActionPreference = "Stop"
-Set-Location "C:\presenca-clinica"
-
-$env:PRESENCA_DATABASE_URL = "postgresql://presenca:SENHA@localhost:5432/presenca_clinica"
-
-# O script imprime na primeira linha a pasta criada (backups\postgresql-<timestamp>).
-$saida = .\scripts\backup_postgres.ps1
-$pasta = $saida | Select-Object -First 1
-
-# Verificação de sucesso: o dump existe e não está vazio.
-$dump = Join-Path $pasta "backup_postgresql.sql"
-if (-not (Test-Path $dump) -or (Get-Item $dump).Length -eq 0) {
-    throw "Dump ausente ou vazio em $pasta"
-}
-
-# Copia os comprovantes cifrados (execução direta no host: exports\ é pasta local).
-Copy-Item -Recurse -Force "exports" (Join-Path $pasta "exports")
-
-"OK $(Get-Date -Format o) $pasta" | Add-Content "C:\presenca-clinica\backups\backup.log"
-```
-
-Registre a tarefa agendada (executada sob uma conta de serviço dedicada; o `/RP` pede a
-senha da conta no momento do registro):
-
-```powershell
-schtasks /Create /TN "Presença Clínica - backup diario" /SC DAILY /ST 02:00 `
-  /TR "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:\presenca-clinica\scripts\backup-diario.ps1" `
-  /RU DOMINIO\conta_de_servico /RP
-```
-
-> **Atenção (Windows + DPAPI):** se o backend de cifra for DPAPI (default no Windows com
-> `APP_ENCRYPTION_BACKEND=auto`), o dump só decifra na **mesma máquina e conta** de origem.
-> O teste de restore em outra máquina validará a estrutura, mas não o conteúdo cifrado.
-> Ver nota na seção 1.5.
-
-### 2.4. Política de retenção sugerida
-
-| Nível | Quantidade | Origem |
-|-------|-----------|--------|
-| Diários | 7 mais recentes | Rotina das 02:00 |
-| Semanais | 4 mais recentes | Cópia do backup de domingo para uma pasta `semanais/` |
-| Mensais | 12 mais recentes | Cópia do backup do dia 1º para uma pasta `mensais/` |
-
-Exemplo de expurgo dos diários com mais de 7 dias (execute **depois** de promover as cópias
-semanal/mensal do período):
-
-```bash
-find /opt/presenca-clinica/backups -maxdepth 1 -type d -name 'postgresql-*' -mtime +7 -exec rm -rf {} +
-```
-
-Guarde ao menos um nível de retenção em mídia ou host distinto do servidor da aplicação —
-um backup no mesmo disco do banco não protege contra falha do disco.
+Manter uma cópia isolada em outro domínio de falha. A organização deve
+aprovar prazos, suspensões e descarte de cada geração e suas chaves. Registrar
+a eliminação após conferir a recuperação das cópias que permanecerão.
 
 ### 2.5. Teste de restore periódico (mensal)
 
-Um backup que nunca foi restaurado não é um backup confiável. Uma vez por mês, restaure o
-dump mais recente em um **banco descartável** — nunca por cima da produção:
-
-```bash
-./scripts/restore_postgres.sh \
-    --backup-path backups/postgresql-AAAAMMDD-HHMMSS \
-    --target-database-url "postgresql://postgres:senha@127.0.0.1:5432/restore_check" \
-    --create-target
-```
-
-- `--create-target` cria o banco de destino (e falha se ele já existir).
-- O restore roda com `ON_ERROR_STOP=1`: qualquer erro interrompe a execução; comandos anteriores podem já ter sido confirmados.
-
-> Se a restauração falhar, o banco de destino pode estar parcialmente restaurado.
-> Não o coloque em operação: refaça a recuperação em destino preparado e valide
-> o resultado. `ON_ERROR_STOP` não envolve todo o dump em uma transação.
-
-
-Valide estrutura e volume (contagens de `users`, `patients`, `audit_logs` — consultas prontas
-em `scripts/BACKUP-RESTORE.md`), registre o resultado no log de operação e descarte o banco:
-
-```bash
-psql "postgresql://postgres:senha@127.0.0.1:5432/postgres" -c "DROP DATABASE restore_check;"
-```
-
-No Windows, o equivalente é `scripts\restore_postgres.ps1 -BackupPath ... -TargetDatabaseUrl ... -CreateTarget`.
-
----
+Uma vez por mês, ensaie a recuperação em banco isolado, valide as contagens
+e a trilha e comprove a leitura dos recibos a partir da cópia protegida.
+Injete `PRESENCA_RESTORE_URL` na tarefa de restauração. A restauração coordenada usa `pg_restore`
+em transação única sobre um destino novo. Para os comandos e os critérios
+de aceite, siga [backup e restauração](../scripts/BACKUP-RESTORE.md).
 
 ## 3. Verificação periódica da cadeia de auditoria
 
@@ -310,8 +187,7 @@ Trate como **incidente** (seção 6.2). Em resumo:
 
 1. **Não reinicie nem “conserte” por cima.** Não reinicialize o banco, não apague nem reinsira
    eventos: o estado atual é evidência.
-2. **Preserve um dump imediatamente** (`scripts/backup_postgres.sh` para uma pasta fora do
-   ciclo normal, em mídia isolada) e guarde os logs do período.
+2. **Preserve o estado imediatamente** em mídia isolada fora do ciclo normal, inclusive os logs do período. Mantenha intacta a última cópia de confiança.
 3. Compare com o último backup que sabidamente validava: a cadeia quebra **a partir do
    primeiro registro adulterado**, o que ajuda a datar o evento.
 4. Acione o DPO e registre a linha do tempo.
@@ -327,8 +203,9 @@ Trate como **incidente** (seção 6.2). Em resumo:
 | `GET /health` | Liveness | Sempre `200` com `{"status": "ok"}` se o processo subiu. Usado pelo `HEALTHCHECK` do container. |
 | `GET /readyz` | Readiness | Executa `SELECT 1` no PostgreSQL. `200` com `{"status": "ready", ...}` quando o banco responde; `503` com `{"status": "unavailable", ...}` quando não. |
 
-Ambos os endpoints dispensam validação de Host, redirect HTTPS e as guardas de setup —
-podem ser consultados por IP, direto no backend, por ferramentas externas de monitoramento.
+Em produção, usar o conector privado com certificado de monitor autorizado
+em `APP_MONITOR_CERT_IDS`. Uma consulta sem essa identidade pode responder
+404. Os comandos HTTP locais abaixo valem somente para demonstração.
 
 Regra prática: alarme quando `/readyz` responder `503` (ou não responder) por mais de
 1–2 minutos. `/health` respondendo e `/readyz` falhando indica aplicação no ar com banco
@@ -366,59 +243,34 @@ Sinais que merecem alerta além do `/readyz`:
 
 ### 5.1. Janela recomendada
 
-Agende fora do horário assistencial (o backup roda às 02:00; uma janela no início da manhã,
-após o backup do dia, deixa um ponto de restauração recente). Uma atualização típica leva
-minutos; reserve margem para o rollback.
-
-Efeitos colaterais conhecidos de reiniciar o container `app`: os contadores de rate limit
-(em memória) zeram; as sessões de login persistem no PostgreSQL e continuam válidas.
+Planeje uma janela de manutenção sem gravações concorrentes. Confirme a
+disponibilidade de uma cópia íntegra recente e de um ponto de retorno.
+Mantenha a versão anterior identificada e aprovada.
 
 ### 5.2. Procedimento
 
-```bash
-cd /opt/presenca-clinica
-
-# 1. Ponto de restauração: backup imediatamente antes (além do backup noturno).
-./scripts/backup-diario.sh
-
-# 2. Preserve a imagem atual para rollback (confirme o nome com `docker images`).
-docker tag presenca-clinica-app:latest presenca-clinica-app:pre-atualizacao-$(date +%Y%m%d)
-
-# 3. Obtenha a nova versão do código e reconstrua/suba.
-git pull
-docker compose pull db
-docker compose up -d --build
-```
-
-**O schema migra sozinho no boot:** a aplicação executa `initialize_runtime()` ao subir, que
-chama `init_database()` — idempotente: cria o que falta e não destrói o que existe. Não há
-passo manual de migração de banco.
+1. Gere e valide o conjunto da seção 2 com a identidade de cópia.
+2. Confira origem e alterações da versão, inventário, dependências e resultado
+   de `scripts.review_findings`. Registre a aprovação antes de distribuir.
+3. Execute `python -m scripts.prepare_database` com a conta de preparação em
+   manutenção. Na demonstração, o Compose executa o serviço `prepare`.
+4. Inicie o serviço web apenas com a conta de execução e os materiais
+   necessários a esse papel. Confirme o inventário e a política de acesso.
 
 ### 5.3. Verificação pós-atualização
 
-```bash
-docker compose ps                          # app e db "Up"/"healthy"
-curl -fsS http://127.0.0.1:8000/health     # {"status":"ok"}
-curl -fsS http://127.0.0.1:8000/readyz     # {"status":"ready",...}
-```
-
-Depois: verificação da cadeia de auditoria (seção 3.1) e um login de teste com MFA na
-interface, confirmando o fluxo principal (buscar um paciente, abrir o painel).
+Confirme as sondas da seção 4.1 com a identidade de monitoramento e a cadeia
+da seção 3.1. Teste login com MFA, visão da unidade e leitura autorizada.
+Registre a versão efetivamente aplicada e o resultado antes de liberar.
 
 ### 5.4. Rollback
 
-1. Volte a imagem anterior:
-   ```bash
-   docker tag presenca-clinica-app:pre-atualizacao-AAAAMMDD presenca-clinica-app:latest
-   docker compose up -d
-   ```
-   (ou `git checkout` da tag/commit anterior seguido de `docker compose up -d --build`).
-2. Como `init_database()` é aditivo, estruturas criadas pela versão nova permanecem no banco
-   e normalmente não incomodam a versão anterior. **Se a versão nova gravou dados
-   incompatíveis** ou o comportamento seguir errado após voltar a imagem, promova o restore
-   do backup do passo 1 — sempre em banco novo, validado antes de apontar a aplicação
-   (seção 2.5), nunca por cima da produção.
-3. Registre no log de operação: versão de origem, versão de destino, motivo do rollback.
+1. Isole a versão com falha. Confira a compatibilidade do esquema, dos dados e
+   dos contextos de proteção antes de retornar à versão aprovada.
+2. Se houver incompatibilidade, use uma base nova, outro volume e o plano da
+   seção 2.5. Meça a perda de alterações desde a cópia e obtenha aprovação
+   para a retomada. Preserve o estado anterior e suas evidências.
+3. Registre versão de origem, versão de destino, motivo e reteste.
 
 Lembre-se: **uma única instância de `app`** (o rate limit em memória não é compartilhado
 entre réplicas — limitação documentada em `DEPLOY.md`).
@@ -489,8 +341,7 @@ Princípios que valem para **todos** os cenários:
 4. Valide o restore: contagens, verificação da cadeia de auditoria (seção 3.1) e login de
    teste, com a aplicação apontada para o banco restaurado.
 5. Só então aponte a produção para o banco novo e suba a aplicação.
-6. Avalie a janela de perda (RPO): com backup diário às 02:00, perde-se no pior caso o
-   movimento desde a última 02:00. Comunique a recepção sobre registros a relançar e informe
+6. Avalie a janela de perda (RPO): medir o intervalo desde a última cópia íntegra recuperada. Comunique a recepção sobre registros a relançar e informe
    o DPO se houver perda de dados pessoais.
 7. Investigue a causa (disco, queda de energia, falha do host) antes de considerar o
    incidente encerrado.
@@ -501,12 +352,12 @@ Princípios que valem para **todos** os cenários:
 
 | Frequência | Rotina | Referência |
 |------------|--------|------------|
-| Diária (02:00, automática) | Backup: dump do PostgreSQL + cópia de `exports/` | Seção 2.2 / 2.3 |
-| Diária (manual, minutos) | Conferir a linha `OK` do log de backup e o espaço em disco | Seções 2.2 e 4.2 |
+| Diária (após configurar) | Gerar e conferir conjunto de banco e recibos | Seção 2.2 / 2.3 |
+| Diária (manual, minutos) | Conferir o resultado da cópia e o espaço em disco | Seções 2.2 e 4.2 |
 | Semanal | Verificar a cadeia de auditoria (`verify_chain`) | Seção 3.1 |
 | Semanal | Conferir `/readyz`, `docker compose ps` e logs de erro do período | Seção 4 |
-| Mensal | Teste de restore em banco descartável (`--create-target`) + validação + descarte | Seção 2.5 |
-| Mensal | Promover cópias semanais/mensais e expurgar diários antigos (retenção 7/4/12) | Seção 2.4 |
+| Mensal | Restaurar em banco novo, validar e descartar o ensaio sob autorização | Seção 2.5 |
+| Mensal | Conferir retenção aprovada e descarte documentado | Seção 2.4 |
 | Mensal | Conferir a custódia da chave no cofre (existe, acessível, acesso registrado) | Seção 1.3 |
 | A cada atualização | Backup prévio, atualização, verificação pós-deploy (health, readyz, cadeia, login) | Seção 5 |
 | Semestral (sugestão) | Ensaio completo de recuperação: restore + chave vinda do cofre em ambiente limpo | Seções 1 e 2 |

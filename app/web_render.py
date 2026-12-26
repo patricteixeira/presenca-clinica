@@ -10,11 +10,15 @@ from __future__ import annotations
 from flask import Response, make_response, render_template
 
 
-def html_response(html: str, *, status: str = "200 OK", allow_camera: bool = False) -> Response:
+def html_response(
+    html: str, *, status: str = "200 OK", allow_camera: bool = False, set_cookie: str | None = None,
+) -> Response:
     """Resposta HTML preservando o Title Case do status."""
     response = make_response(html, int(status.split(" ", 1)[0]))
     response.status = status
     response.headers["Content-Type"] = "text/html; charset=utf-8"
+    if set_cookie:
+        response.headers["Set-Cookie"] = set_cookie
     if allow_camera:
         response.headers["Permissions-Policy"] = "geolocation=(), camera=(self), microphone=()"
     return response

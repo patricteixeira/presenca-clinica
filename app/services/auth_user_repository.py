@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app.config import DATABASE_PATH
 from app.database import DatabaseIntegrityError, get_connection
-from app.models import User
+from app.models import Session, User
 from app.services.auth_common import ROLE_ADMIN, _as_timestamp
 
 
@@ -73,7 +73,7 @@ class AuthUserRepository:
         with get_connection(database_path=self.database_path) as connection:
             rows = connection.execute(
                 """
-                SELECT *
+                SELECT id, username, role, is_active, created_at, updated_at, unit_id
                 FROM users
                 ORDER BY LOWER(username), username
                 LIMIT %s OFFSET %s
@@ -140,7 +140,6 @@ class AuthUserRepository:
         *,
         role: str,
         is_active: bool,
-        password_hash: str = "",
         unit_id: int | None = None,
         clear_unit: bool = False,
     ) -> User:
@@ -154,16 +153,12 @@ class AuthUserRepository:
         A-08: `unit_id` atualiza a unidade; `clear_unit=True` a define como NULL.
         Se nem `unit_id` nem `clear_unit` forem fornecidos, a unidade não é alterada.
         """
-        password_hash_clause = ""
         unit_clause = ""
         parameters: list[object] = [
             role,
             is_active,
             _as_timestamp(),
         ]
-        if password_hash:
-            password_hash_clause = ", password_hash = %s"
-            parameters.append(password_hash)
         if unit_id is not None:
             unit_clause = ", unit_id = %s"
             parameters.append(unit_id)
@@ -197,16 +192,44 @@ class AuthUserRepository:
             connection.execute(
                 f"""
                 UPDATE users
-                SET role = %s, is_active = %s, updated_at = %s{password_hash_clause}{unit_clause}
+                SET role = %s, is_active = %s, updated_at = %s{unit_clause},
+                    reset_until = NULL, notice = 'Permissões da conta atualizadas.', notice_at = now(),
+                    access_reference = CASE WHEN is_active THEN access_reference ELSE CURRENT_TIMESTAMP END
                 WHERE id = %s
                 """,
                 tuple(parameters),
             )
+            connection.execute("DELETE FROM pending_approvals WHERE actor = %s OR (operation = 'mfa' AND target = %s)",
+                               (user_id, user_id))
+            connection.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
 
         user = self.get_user(user_id)
         if user is None:
             raise RuntimeError("Não foi possível recuperar o usuário atualizado.")
         return user
+
+    def replace_own_password(self, session: Session, password_hash: str) -> None:
+        """Valida o vínculo da sessão e encerra o acesso na mesma transação da troca."""
+        with get_connection(database_path=self.database_path) as connection:
+            connection.execute("SELECT id FROM users WHERE id = %s FOR UPDATE", (session.user_id,))
+            changed = connection.execute(
+                """
+                UPDATE users SET password_hash = %s, updated_at = %s, reset_until = NULL,
+                    notice = 'Senha da conta alterada.', notice_at = now()
+                WHERE id = %s AND is_active AND EXISTS (
+                    SELECT 1 FROM sessions WHERE id = %s AND user_id = users.id
+                      AND token_digest = %s AND auth_stage = 'active' AND expires_at > %s
+                ) RETURNING id
+                """,
+                (password_hash, _as_timestamp(), session.user_id, session.id, session.token_digest, _as_timestamp()),
+            ).fetchone()
+            self._finish_password_change(connection, changed)
+
+    @staticmethod
+    def _finish_password_change(connection, changed) -> None:
+        if not changed:
+            raise PermissionError("Sessão encerrada.")
+        connection.execute("DELETE FROM sessions WHERE user_id = %s", (changed["id"],))
 
     def count_active_admins(self) -> int:
         """Conta quantos administradores ativos permanecem no sistema."""
@@ -227,7 +250,7 @@ class AuthUserRepository:
             return None
         with get_connection(database_path=self.database_path) as connection:
             row = connection.execute(
-                "SELECT * FROM users WHERE id = %s LIMIT 1",
+                "SELECT id, username, role, is_active, created_at, updated_at, unit_id FROM users WHERE id = %s LIMIT 1",
                 (user_id,),
             ).fetchone()
         return self.row_to_user(row) if row else None
@@ -239,12 +262,12 @@ class AuthUserRepository:
             return None
         with get_connection(database_path=self.database_path) as connection:
             row = connection.execute(
-                "SELECT * FROM users WHERE username = %s LIMIT 1",
+                "SELECT id, username, role, is_active, created_at, updated_at, unit_id FROM users WHERE username = %s LIMIT 1",
                 (clean_username,),
             ).fetchone()
         return self.row_to_user(row) if row else None
 
-    def get_active_user_with_password(self, username: str) -> tuple[User, str] | None:
+    def get_active_user_with_password(self, username: str, *, require_unit: bool = False) -> tuple[User, str] | None:
         """Obtém um usuário ativo com o respectivo hash de senha."""
         clean_username = username.strip().lower()
         if not clean_username:
@@ -252,12 +275,14 @@ class AuthUserRepository:
         with get_connection(database_path=self.database_path) as connection:
             row = connection.execute(
                 """
-                SELECT *
-                FROM users
-                WHERE username = %s AND is_active = TRUE
+                SELECT u.id, u.username, u.role, u.is_active, u.created_at, u.updated_at, u.unit_id, u.password_hash
+                FROM users u LEFT JOIN units t ON t.id = u.unit_id
+                WHERE u.username = %s AND u.is_active
+                  AND (u.role = %s OR t.is_active OR (u.unit_id IS NULL AND NOT %s))
+                  AND u.access_reference > CURRENT_TIMESTAMP - INTERVAL '45 days'
                 LIMIT 1
                 """,
-                (clean_username,),
+                (clean_username, ROLE_ADMIN, require_unit),
             ).fetchone()
         if row is None:
             return None

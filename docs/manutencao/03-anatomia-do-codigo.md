@@ -316,8 +316,8 @@ integração do hardware real:
   atributos presentes, construtor sem argumentos, assinaturas de `enroll`/`verify`
   compatíveis e `provider_name` não vazio. Falhar no boot com mensagem clara é melhor
   que um `TypeError` no meio de um cadastro.
-- `ensure_biometric_provider_allowed(...)` — recusa o mock em produção, salvo
-  `APP_ALLOW_MOCK_BIOMETRICS=true`.
+- `ensure_biometric_provider_allowed(...)` — controla o uso do simulador no serviço.
+  O servidor web também recusa `APP_ALLOW_MOCK_BIOMETRICS=true` em produção.
 - `probe_biometric_provider(provider)` — sonda o leitor pelo método **opcional**
   `self_test()`, devolvendo `("ok" | "indisponivel" | "nao-suportado", detalhe)`. Nunca
   propaga exceção — é usada por `/readyz`.

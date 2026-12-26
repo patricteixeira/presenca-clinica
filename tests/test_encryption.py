@@ -13,9 +13,8 @@ from app.services.biometric import BiometricTemplate
 from app.services.biometric import MockBiometricProvider
 from app.services.data_protection import DataProtector
 from app.services.patient_service import PatientService
+from tests.photo_helpers import PHOTO_DATA_URL
 from tests.postgres_helpers import drop_test_schema, require_postgres_url
-
-PHOTO_DATA_URL = "data:image/jpeg;base64,/9j/2Q=="
 
 
 @unittest.skipUnless(os.name == "nt", "DPAPI somente no Windows")

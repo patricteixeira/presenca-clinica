@@ -83,29 +83,13 @@ def _parse_timestamp(value: str) -> datetime:
     return _coerce_utc(parsed)
 
 
-# Sentinel de escopo para não-admin SEM unidade: nunca corresponde a uma unidade
-# real (ids do Postgres começam em 1), então o filtro SQL
-# "unit_id = %s OR unit_id IS NULL" reduz a visão ao pool de pacientes sem
-# unidade. Evita reformar as dezenas de assinaturas viewer_unit_id: int | None.
+# None seleciona todos os registros. O valor -1 representa apenas cadastros sem unidade.
 UNASSIGNED_UNIT_SENTINEL = -1
 
 
 def can_access_patient(user: User, patient_unit_id: int | None) -> bool:
-    """Verifica se o usuário pode acessar um paciente com base em controle horizontal (A-08).
-
-    Regras:
-    - Administradores sempre têm acesso irrestrito.
-    - Paciente sem unidade (patient_unit_id=None) é acessível por todos os usuários.
-    - Caso contrário, o acesso exige usuário e paciente na MESMA unidade — em
-      particular, não-admin sem unidade NÃO acessa pacientes de unidade alguma
-      (a regra antiga de acesso irrestrito era o bypass do item 3 das
-      recomendações de segurança de 2026-05-31).
-    """
-    if user.role == ROLE_ADMIN:
-        return True
-    if patient_unit_id is None:
-        return True
-    return user.unit_id == patient_unit_id
+    """Restringe a leitura à mesma unidade, inclusive para cadastros sem atribuição."""
+    return user.role == ROLE_ADMIN or user.unit_id == patient_unit_id
 
 
 # Re-export Unit para conveniência dos importadores deste módulo.

@@ -5,11 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ficha de frequência individual | {{ APP_TITLE }}</title>
   <link rel="stylesheet" href="{{ FREQUENCY_SHEET_STYLES_ROUTE }}">
-  <script defer src="{{ FREQUENCY_SHEET_SCRIPT_ROUTE }}"></script>
-</head>
+  <script nonce="{{ g.csp_nonce }}" defer src="{{ FREQUENCY_SHEET_SCRIPT_ROUTE }}"></script>
+{% if g.auth_session %}
+      <script nonce="{{ g.csp_nonce }}" defer src="/static/session-cleanup.js" data-idle="{{ SESSION_IDLE_MINUTES }}" data-expiry="{{ g.auth_session.session.expires_at }}"></script>
+    {% endif %}
+    <script nonce="{{ g.csp_nonce }}" defer src="/static/browser-check.js"></script>
+  </head>
 <body class="frequency-sheet-screen">
+    <noscript>Ative JavaScript para usar os recursos de segurança desta aplicação.</noscript>
   <div class="print-toolbar">
     <a href="/patients/{{ sheet.patient.id }}/history">Voltar</a>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ auth_session.session.csrf_token }}">
+      <button type="submit">Sair</button>
+    </form>
     <button type="button" data-print-sheet>Imprimir ficha</button>
   </div>
   <main class="frequency-sheet-page">
@@ -96,9 +105,9 @@
           <th>Nº</th>
           <th>Data</th>
           <th>Entrada</th>
-          <th>Assinatura digital entrada</th>
+          <th>Registro de entrada</th>
           <th>Saída</th>
-          <th>Assinatura digital saída</th>
+          <th>Registro de saída</th>
           <th>Procedimento</th>
           <th>Observação</th>
         </tr>
@@ -108,9 +117,9 @@
           <td class="center">{{ row.sequence }}</td>
           <td>{{ row.date }}</td>
           <td>{{ row.entry_time }}</td>
-          <td class="signature-cell">{{ row.entry_digital_signature_value }}</td>
+          <td class="record-cell">{{ row.entry_record_id }}</td>
           <td>{{ row.exit_time }}</td>
-          <td class="signature-cell">{{ row.exit_digital_signature_value }}</td>
+          <td class="record-cell">{{ row.exit_record_id }}</td>
           <td>{{ row.procedure }}</td>
           <td>{{ row.observation }}</td>
         </tr>{% else %}

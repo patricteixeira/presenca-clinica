@@ -1,0 +1,11 @@
+[Unit]
+Description=Cópia diária de presença e comprovantes
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10m
+Unit=presenca-backup.service
+
+[Install]
+WantedBy=timers.target

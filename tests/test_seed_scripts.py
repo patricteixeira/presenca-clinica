@@ -1,10 +1,4 @@
-"""Testes dos scripts de seed de demonstração (guard contra uso em produção).
-
-Os seeds criam pacientes/atendimentos FICTÍCIOS. Rodá-los por engano contra o
-banco de produção contaminaria o acervo de forma permanente — a trilha de
-auditoria com hash encadeado impede apagar sem rastro. O guard exige a
-variável APP_ALLOW_DEMO_SEED=true para semear em produção.
-"""
+"""A carga sintética fica restrita a ambientes locais conhecidos."""
 
 from __future__ import annotations
 
@@ -19,26 +13,23 @@ class DemoSeedGuardTests(unittest.TestCase):
 
     def test_allows_seeding_outside_production(self) -> None:
         """Em development/test o seed roda sem exigir flag."""
-        ensure_demo_seed_allowed(app_env="development", allow_flag="")
-        ensure_demo_seed_allowed(app_env="test", allow_flag="")
+        ensure_demo_seed_allowed(app_env="development")
+        ensure_demo_seed_allowed(app_env="test")
 
     def test_rejects_seeding_in_production_without_flag(self) -> None:
-        """Produção sem a flag explícita recusa, citando a variável de override."""
-        with self.assertRaisesRegex(RuntimeError, "APP_ALLOW_DEMO_SEED"):
-            ensure_demo_seed_allowed(app_env="production", allow_flag="")
-
-    def test_allows_seeding_in_production_with_explicit_flag(self) -> None:
-        """APP_ALLOW_DEMO_SEED=true libera a demo institucional consciente."""
-        ensure_demo_seed_allowed(app_env="production", allow_flag="true")
-
-    def test_flag_variants_are_normalized(self) -> None:
-        """Valores booleanos usuais funcionam; qualquer outro valor recusa."""
-        ensure_demo_seed_allowed(app_env="production", allow_flag=" TRUE ")
-        ensure_demo_seed_allowed(app_env="production", allow_flag="1")
         with self.assertRaises(RuntimeError):
-            ensure_demo_seed_allowed(app_env="production", allow_flag="false")
+            ensure_demo_seed_allowed(app_env="production")
+
+    def test_rejects_unknown_environment(self) -> None:
         with self.assertRaises(RuntimeError):
-            ensure_demo_seed_allowed(app_env="production", allow_flag="talvez")
+            ensure_demo_seed_allowed(app_env="prodution")
+
+    def test_no_override_for_production(self) -> None:
+        from scripts import seed_demo_patients as script
+        with patch.dict("os.environ", APP_ALLOW_DEMO_SEED="true"), patch.object(script, "APP_ENV", "production"), \
+                patch.object(script, "PatientService") as service:
+            self.assertRaises(RuntimeError, script.seed_demo_patients)
+            service.assert_not_called()
 
 
 class SeedScriptsUseGuardTests(unittest.TestCase):
@@ -59,7 +50,7 @@ class SeedScriptsUseGuardTests(unittest.TestCase):
         # O guard precisa disparar antes de PatientService(initialize_runtime=True);
         # se o serviço fosse construído, o teste tocaria o banco de PRESENCA_DATABASE_URL.
         with patch("scripts.seed_demo_patients.APP_ENV", "production"):
-            with self.assertRaisesRegex(RuntimeError, "APP_ALLOW_DEMO_SEED"):
+            with self.assertRaisesRegex(RuntimeError, "APP_ENV"):
                 script.seed_demo_patients()
 
     def test_seed_demo_attendance_refuses_production_before_touching_database(self) -> None:
@@ -67,7 +58,7 @@ class SeedScriptsUseGuardTests(unittest.TestCase):
         from scripts import seed_demo_attendance as script
 
         with patch("scripts.seed_demo_attendance.APP_ENV", "production"):
-            with self.assertRaisesRegex(RuntimeError, "APP_ALLOW_DEMO_SEED"):
+            with self.assertRaisesRegex(RuntimeError, "APP_ENV"):
                 script.seed_demo_attendance()
 
 

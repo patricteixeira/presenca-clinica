@@ -35,11 +35,9 @@ ENV PATH="/opt/venv/bin:$PATH"
 WORKDIR /app
 
 # Instala dependências primeiro para aproveitar o cache de camadas do Docker.
-# O lock fixa versões Python; registre também o build/digest da imagem validada.
-# requirements.txt (faixas) fica para desenvolvimento local; a tag da base é mutável.
-COPY requirements.lock ./
-RUN pip install --upgrade pip \
-    && pip install -r requirements.lock
+# Somente artefatos binários avaliados para Python 3.14 x86-64.
+COPY requirements-hashes.lock ./
+RUN python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r requirements-hashes.lock
 
 # -----------------------------------------------------------------------------
 # Stage 2 — runtime: imagem final, sem toolchain de build, rodando como não-root.
@@ -57,11 +55,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_ENCRYPT_DATA_AT_REST=true \
     APP_ENCRYPTION_BACKEND=software
 
-# curl é usado apenas pelo HEALTHCHECK (liveness via /health).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
-
 # Usuário não-root dedicado (sem shell de login, sem home com privilégio).
 RUN groupadd --system presenca \
     && useradd --system --gid presenca --no-create-home --shell /usr/sbin/nologin presenca
@@ -72,7 +65,10 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 
 # Copia o código da aplicação (o .dockerignore exclui data/, exports/, .env, etc.).
-COPY . .
+COPY app ./app
+COPY assets ./assets
+COPY main.py requirements.lock ./
+COPY scripts/prepare_database.py scripts/review_retention.py scripts/check_receipts.py scripts/review_inventory.py scripts/grant_runtime.sql ./scripts/
 
 # Diretórios de runtime gravados pela aplicação. Em produção, monte exports/ e a
 # chave via volume (ver docker-compose.yml) para persistir fora da imagem.
@@ -86,6 +82,6 @@ EXPOSE 8000
 # HEALTHCHECK usa /health (liveness — sempre {"status":"ok"} se o processo subiu).
 # Para readiness (checa PostgreSQL) use /readyz no orquestrador externo.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${APP_PORT}/health" || exit 1
+    CMD ["python", "-c", "import http.client, os; c = http.client.HTTPConnection('127.0.0.1', int(os.getenv('APP_PORT', '8000')), timeout=4); c.request('GET', '/health'); raise SystemExit(c.getresponse().status != 200)"]
 
 CMD ["python", "main.py"]

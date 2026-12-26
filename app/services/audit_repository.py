@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from pathlib import Path
 
 from app.config import DATABASE_PATH
@@ -89,18 +90,26 @@ class AuditLogRepository:
             inserted = cursor.fetchone()
             return int(inserted["id"])
 
-    def list_logs(self, *, limit: int = 100, offset: int = 0) -> list[AuditLog]:
+    def list_logs(self, *, limit: int = 100, offset: int = 0, actor_id: int | None = None) -> list[AuditLog]:
         """Lista os eventos de auditoria persistidos."""
         safe_limit = max(1, min(limit, 200))
         safe_offset = max(0, offset)
         with get_connection(database_path=self.database_path) as connection:
-            rows = connection.execute(self._select_logs_sql() + " ORDER BY audit_logs.created_at DESC, audit_logs.id DESC LIMIT %s OFFSET %s", (safe_limit, safe_offset)).fetchall()
+            rows = connection.execute(
+                self._select_logs_sql() +
+                " WHERE (%s::integer IS NULL OR audit_logs.actor_user_id = %s)"
+                " ORDER BY audit_logs.created_at DESC, audit_logs.id DESC LIMIT %s OFFSET %s",
+                (actor_id, actor_id, safe_limit, safe_offset),
+            ).fetchall()
         return [self._row_to_log(row) for row in rows]
 
-    def count_logs(self) -> int:
+    def count_logs(self, *, actor_id: int | None = None) -> int:
         """Conta os eventos de auditoria persistidos."""
         with get_connection(database_path=self.database_path) as connection:
-            row = connection.execute("SELECT COUNT(*) AS total FROM audit_logs").fetchone()
+            row = connection.execute(
+                "SELECT COUNT(*) AS total FROM audit_logs WHERE (%s::integer IS NULL OR actor_user_id = %s)",
+                (actor_id, actor_id),
+            ).fetchone()
         return int(row["total"]) if row else 0
 
     def get_chain_revision(self) -> int:
@@ -128,7 +137,7 @@ class AuditLogRepository:
                     (secret_fingerprint,),
                 )
                 return True
-        return stored_fingerprint == secret_fingerprint
+        return hmac.compare_digest(stored_fingerprint, secret_fingerprint)
 
     @staticmethod
     def _as_text(value) -> str:

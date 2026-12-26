@@ -16,6 +16,15 @@ APP_DIR = Path(__file__).resolve().parents[1] / "app"
 class ArchitectureTargetTests(unittest.TestCase):
     """Valida que a camada web foi totalmente migrada para Flask + Jinja."""
 
+    def test_flow_shared_web_controls(self):
+        from app import web_render
+        from app.blueprints import admin, auth, operations
+        for module in (admin, auth, operations):
+            self.assertIs(module.html_response, web_render.html_response)
+            self.assertIs(module.redirect_response, web_render.redirect_response)
+        for name in ("require_permission", "require_csrf_from_form", "require_recent_reauth_or_redirect"):
+            self.assertIs(getattr(admin, name), getattr(operations, name))
+
     def test_app_does_not_inherit_web_mixins(self) -> None:
         """PresencaClinicaWebApp não herda nenhuma classe *Mixin."""
         from app.web import PresencaClinicaWebApp

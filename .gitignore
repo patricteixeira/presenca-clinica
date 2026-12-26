@@ -26,6 +26,8 @@ dist/
 *.pfx
 *.brec
 *.sql
+!/scripts/grant_runtime.sql
+!/scripts/init-demo.sql
 *.dump
 *.sqlite*
 *.db-*

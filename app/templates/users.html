@@ -21,8 +21,8 @@
                     <select name="role">{{ role_options(form_values.role, role_choices) }}</select>
                   </label>
                   <label>
-                    <span>Unidade de atendimento (opcional)</span>
-                    <small>Sem unidade, recepção e auditoria veem somente pacientes sem unidade.</small>
+                    <span>Unidade de atendimento</span>
+                    <small>Em produção, recepção e auditoria precisam de unidade ativa. Na demonstração, contas sem unidade veem apenas pacientes sem unidade.</small>
                     <select name="unit_id">
                       <option value="">Sem unidade</option>
                       {% for unit in units %}<option value="{{ unit.id }}"{% if unit.id|string == form_values.unit_id %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}
@@ -37,6 +37,7 @@
                     <input type="password" name="password" value="" placeholder="Senha forte">
                   </label>
                   <div class="actions">
+                    <label><input type="checkbox" name="identity_checked" required> Identidade conferida presencialmente</label>
                     <button type="submit">Criar usuário</button>
                   </div>
                 </form>
@@ -46,7 +47,7 @@
                   <div>
                     <p class="eyebrow">RBAC</p>
                     <h2>Usuários e perfis</h2>
-                    <p class="lead">Edite papel, status e senha sem sair da listagem.</p>
+                    <p class="lead">Edite permissões, encerre sessões ou autorize a recuperação de senha.</p>
                   </div>
                 </div>
                 <div class="table-wrap">
@@ -84,17 +85,31 @@
                               <input type="checkbox" name="is_active"{% if user.is_active %} checked{% endif %}>
                               <span>Ativo</span>
                             </label>
-                            <input type="password" name="new_password" value="" placeholder="Nova senha opcional" autocomplete="new-password">
                             <button type="submit">Salvar</button>
                           </form>
-                          {# A CSP (script-src 'self') bloqueia handlers inline; a confirmação
+                          {# A CSP baseada em nonce bloqueia handlers inline; a confirmação
                              vem de confirm-action.js via o atributo data-confirm. #}
+                          <form method="post" action="/users/revoke-sessions" class="inline-edit"
+                                data-confirm="Encerrar o acesso desta conta?">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="user_id" value="{{ user.id }}">
+                            <button type="submit" class="ghost">Encerrar sessões</button>
+                          </form>
+                          {% if user.id != auth_session.user.id %}
+                          <form method="post" action="/users/request-reset" class="inline-edit">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="user_id" value="{{ user.id }}">
+                            <label><input type="checkbox" name="identity_checked" required> Identidade conferida presencialmente</label>
+                            <button type="submit">Autorizar recuperação de senha</button>
+                          </form>
                           <form method="post" action="/users/reset-mfa" class="inline-edit"
                                 data-confirm="Zerar o segundo fator (MFA) deste usuário? Ele fará novo cadastro no próximo login.">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="user_id" value="{{ user.id }}">
+                            <label><input type="checkbox" name="identity_checked" required> Identidade conferida presencialmente</label>
                             <button type="submit" class="ghost" title="Recuperação: zera o MFA e força novo cadastro">Resetar MFA</button>
                           </form>
+                          {% endif %}
                         </td>
                       </tr>
                     {% else %}
@@ -104,7 +119,13 @@
                   </table>
                 </div>
                 {{ pagination(pagination_ctx) }}
+                <form method="post" action="/users/revoke-sessions" class="stack danger-zone"
+                      data-confirm="Encerrar todas as sessões, inclusive a sua?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="user_id" value="all">
+                  <button type="submit" class="ghost">Encerrar todas as sessões</button>
+                </form>
               </article>
             </section>
-        <script src="{{ CONFIRM_ACTION_SCRIPT_ROUTE }}" defer></script>
+        <script nonce="{{ g.csp_nonce }}" src="{{ CONFIRM_ACTION_SCRIPT_ROUTE }}" defer></script>
 {% endblock %}

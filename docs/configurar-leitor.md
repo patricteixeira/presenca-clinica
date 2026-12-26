@@ -1,5 +1,11 @@
 # Configurar o leitor — roteiro para TI e fornecedor
 
+> **Limite desta versão**. A simulação só funciona em ambiente local com
+> dados fictícios. Produção exige preparação separada da base e recusa o
+> texto do simulador. Configurar uma classe de leitor ainda exige integrar
+> e homologar o canal autenticado de captura. Consulte o
+> [aceite atual](aceite-seguranca.md) e o [guia de implantação](../DEPLOY.md).
+
 O sistema foi desenvolvido e testado localmente, sem leitor físico disponível.
 Ele entrega o cadastro, o fluxo de presença e o ponto de extensão para um conector.
 A integração depende do equipamento e da plataforma de cada instalação.
@@ -57,11 +63,19 @@ imagem, antes de copiar o ambiente virtual para o runtime; reconstrua a imagem.
 Instalar somente no Python do host não instala o conector no container. O pacote,
 o caminho e eventuais bibliotecas do sistema são fornecidos pelo integrador.
 
-No `.env` efetivamente carregado pela aplicação:
+Em produção, instale o adaptador como um arquivo `.py` de nível superior
+em caminho de importação protegido. Defina `APP_BIOMETRIC_PROVIDER_SHA256`
+com os 64 dígitos hexadecimais da versão homologada, obtidos por canal de
+confiança. O módulo é conferido antes da importação. A forma com ponto,
+como `integracao.leitor`, fica restrita ao desenvolvimento. Controle à parte
+o SDK, os drivers e as bibliotecas nativas. O verificador só deve ser usado
+com código previamente revisado em ambiente isolado.
+
+No ambiente do serviço web, configure a classe e o resumo aprovado.
 
 ```dotenv
 # Exemplo: substituir pelo módulo/classe do pacote instalado
-APP_BIOMETRIC_PROVIDER=integracao.leitor:LeitorExemplo
+APP_BIOMETRIC_PROVIDER=leitor_autorizado:LeitorExemplo
 APP_ALLOW_MOCK_BIOMETRICS=false
 ```
 
@@ -74,7 +88,7 @@ que já cumpra esse contrato. Instalação do ambiente: [DEPLOY](../DEPLOY.md).
 Execute na raiz do projeto e no mesmo ambiente Python/configuração da aplicação:
 
 ```bash
-python scripts/verificar_provider.py integracao.leitor:LeitorExemplo
+python scripts/verificar_provider.py leitor_autorizado:LeitorExemplo
 ```
 
 Essa primeira execução verifica partes do contrato. Sem amostras, o ciclo de
@@ -85,7 +99,7 @@ reprovaram. Também confira avisos, itens pulados e a disponibilidade em `/ready
 Com referências de capturas de teste obtidas pelo fornecedor:
 
 ```bash
-python scripts/verificar_provider.py integracao.leitor:LeitorExemplo \
+python scripts/verificar_provider.py leitor_autorizado:LeitorExemplo \
   --amostra "REFERENCIA_DE_CAPTURA_DE_TESTE" \
   --amostra-errada "REFERENCIA_DE_OUTRA_CAPTURA_DE_TESTE"
 ```

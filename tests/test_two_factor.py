@@ -25,6 +25,17 @@ class TotpSecretTests(unittest.TestCase):
 
 
 class TotpVerificationTests(unittest.TestCase):
+    def test_only_current_totp_step_is_valid(self) -> None:
+        from unittest.mock import patch
+
+        secret = two_factor.generate_totp_secret()
+        otp = pyotp.TOTP(secret)
+        instant = 1_800_000_000
+        with patch("app.services.two_factor.time.time", return_value=instant):
+            self.assertTrue(two_factor.verify_totp(secret, otp.at(instant)))
+            self.assertFalse(two_factor.verify_totp(secret, otp.at(instant - 30)))
+            self.assertFalse(two_factor.verify_totp(secret, otp.at(instant + 30)))
+
     def test_accepts_current_code(self) -> None:
         secret = two_factor.generate_totp_secret()
         code = pyotp.TOTP(secret).now()
@@ -71,6 +82,8 @@ class BackupCodeTests(unittest.TestCase):
         codes = two_factor.generate_backup_codes(10)
         self.assertEqual(len(codes), 10)
         self.assertEqual(len(set(codes)), 10)
+        for code in codes:
+            self.assertRegex(code, r"^[A-Z2-9]{4}(-[A-Z2-9]{4}){5}$")
 
     def test_hash_roundtrip_matches_and_is_case_format_insensitive(self) -> None:
         code = two_factor.generate_backup_codes(1)[0]
@@ -90,14 +103,7 @@ class BackupCodeTests(unittest.TestCase):
 
 
 class SaltedBackupCodeHashTests(unittest.TestCase):
-    """Endurecimento do armazenamento dos códigos de backup.
-
-    Os códigos têm ~2^40 de entropia (8 chars de alfabeto de 32): SHA-256 puro
-    sem salt era quebrável offline por GPU a partir de um dump do banco —
-    um bypass do segundo fator. O hash atual é PBKDF2-SHA256 com salt por
-    código; o formato legado continua verificável (retrocompatibilidade com
-    usuários já cadastrados).
-    """
+    """Apenas códigos protegidos por PBKDF2 com sal individual são aceitos."""
 
     def test_hash_is_salted_per_invocation(self) -> None:
         """Hashear o mesmo código duas vezes produz valores diferentes (salt novo)."""
@@ -114,12 +120,12 @@ class SaltedBackupCodeHashTests(unittest.TestCase):
         self.assertTrue(digest.startswith("pbkdf2_sha256$"))
         self.assertEqual(len(digest.split("$")), 4)
 
-    def test_legacy_unsalted_sha256_hash_still_verifies(self) -> None:
-        """Hashes legados (SHA-256 hex) seguem válidos — não invalida códigos emitidos."""
+    def test_legacy_unsalted_sha256_hash_is_refused(self) -> None:
+        """O formato antigo sem sal não deve liberar uma sessão."""
         import hashlib
 
         legacy = hashlib.sha256(b"ABCDEFGH").hexdigest()
-        self.assertTrue(two_factor.verify_backup_code(" abcd-efgh ", legacy))
+        self.assertFalse(two_factor.verify_backup_code(" abcd-efgh ", legacy))
         self.assertFalse(two_factor.verify_backup_code("AAAA-BBBB", legacy))
 
     def test_malformed_stored_hash_fails_closed(self) -> None:

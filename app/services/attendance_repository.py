@@ -12,7 +12,7 @@ from app.services.auth_common import _as_timestamp, _parse_timestamp
 from app.services.data_protection import DataProtector
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class AttendanceRecordWriteData:
     """Campos normalizados de presença prontos para persistência."""
 
@@ -59,7 +59,7 @@ class AttendanceRepository:
         unit_clause = ""
         parameters: list[object] = []
         if viewer_unit_id is not None:
-            unit_clause = "WHERE (patients.unit_id = %s OR patients.unit_id IS NULL)"
+            unit_clause = "WHERE (patients.unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))"
             parameters.append(viewer_unit_id)
         parameters.extend([safe_limit, safe_offset])
         with get_connection(database_path=self.database_path) as connection:
@@ -94,7 +94,7 @@ class AttendanceRepository:
                     SELECT COUNT(*) AS total
                     FROM attendance_records
                     INNER JOIN patients ON patients.id = attendance_records.patient_id
-                    WHERE patients.unit_id = %s OR patients.unit_id IS NULL
+                    WHERE patients.unit_id IS NOT DISTINCT FROM NULLIF(%s, -1)
                     """,
                     (viewer_unit_id,),
                 ).fetchone()
@@ -250,7 +250,7 @@ class AttendanceRepository:
         unit_clause = ""
         parameters: list[object] = [record_id]
         if viewer_unit_id is not None:
-            unit_clause = "AND (patients.unit_id = %s OR patients.unit_id IS NULL)"
+            unit_clause = "AND (patients.unit_id IS NOT DISTINCT FROM NULLIF(%s, -1))"
             parameters.append(viewer_unit_id)
         with get_connection(database_path=self.database_path) as connection:
             row = connection.execute(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
+from math import isfinite
 from pathlib import Path
 
 from app.config import (
@@ -14,11 +16,11 @@ from app.config import (
     MAX_BIOMETRIC_SAMPLE_LENGTH,
     MAX_NOTES_LENGTH,
 )
-from app.database import DatabaseError, ensure_runtime_paths
+from app.database import business_transaction, ensure_runtime_paths, get_connection
 from app.models import AttendanceRecord, Patient
 from app.services.attendance_receipts import AttendanceReceiptArchive
 from app.services.attendance_repository import AttendanceRecordWriteData, AttendanceRepository
-from app.services.auth_common import _as_timestamp
+from app.services.auth_common import _as_timestamp, _now_utc, _parse_timestamp
 from app.services.biometric import (
     BiometricProvider,
     BiometricTemplate,
@@ -29,6 +31,19 @@ from app.services.biometric import (
 )
 from app.services.data_protection import DataProtector
 from app.services.patient_repository import PatientRepository
+
+
+class RepeatedAttendance(ValueError):
+    """O operador acabou de registrar a presença deste paciente."""
+
+
+def _valid_score(score: float) -> bool:
+    if type(score) not in (int, float):
+        return False
+    try:
+        return isfinite(score)
+    except OverflowError:
+        return False
 
 
 class AttendanceService:
@@ -158,30 +173,44 @@ class AttendanceService:
         cleaned_biometric: str,
         stored_template: str,
     ) -> BiometricVerification:
-        """Confere a amostra contra o template guardado, distinguindo recusa de falha do leitor.
+        """Recusa falhas, modelos incompatíveis e respostas incoerentes do conector."""
+        unavailable = "Leitor biométrico indisponível. Acione o suporte técnico."
+        try:
+            template = BiometricTemplate.from_json(stored_template)
+        except (TypeError, ValueError):
+            raise BiometricDeviceUnavailableError(unavailable) from None
+        if template.provider != self.biometric_provider.provider_name or not template.digest:
+            raise BiometricDeviceUnavailableError(unavailable)
+        try:
+            result = self.biometric_provider.verify(cleaned_biometric, template)
+        except Exception:
+            raise BiometricDeviceUnavailableError(unavailable) from None
+        if not isinstance(result, BiometricVerification) or result.device_available is not True:
+            raise BiometricDeviceUnavailableError(unavailable)
+        if result.provider != template.provider or not _valid_score(result.score):
+            raise BiometricDeviceUnavailableError(unavailable)
+        if result.matched is not True:
+            raise ValueError("Falha na validação biométrica. Tente novamente.")
+        return result
 
-        O contrato proíbe ``verify`` de levantar exceção (docs/integracao-biometrica.md,
-        seção 4.4), então um leitor morto chega aqui como recusa comum. Sem a distinção,
-        a recepção recebe "tente novamente" e insiste indefinidamente com o paciente na
-        fila, sem ninguém descobrir que o sensor caiu.
-        """
-        template = BiometricTemplate.from_json(stored_template)
-        verification = self.biometric_provider.verify(cleaned_biometric, template)
-        if verification.matched:
-            return verification
-        if not verification.device_available:
-            raise BiometricDeviceUnavailableError(
-                "Leitor biométrico indisponível. Acione o suporte técnico — "
-                "não é problema da digital do paciente."
-            )
-        raise ValueError("Falha na validação biométrica. Tente novamente.")
+    def _check_interval(self, patient_id: int, seconds: int) -> None:
+        if seconds <= 0:
+            return
+        with get_connection(self.database_path) as db:
+            last = db.execute("SELECT check_in_at FROM attendance_records WHERE patient_id = %s "
+                              "ORDER BY id DESC LIMIT 1", (patient_id,)).fetchone()
+        if last and (_now_utc() - _parse_timestamp(last["check_in_at"])).total_seconds() < seconds:
+            raise RepeatedAttendance
 
     def register_attendance(
         self,
         *,
         patient_id: int,
         biometric_sample: str,
+        minimum_interval_seconds: int = 0,
+        on_recorded: Callable[[int], None] | None = None,
         notes: str = "",
+        viewer_unit_id: int | None = None,
     ) -> AttendanceRecord:
         """Valida a amostra biométrica, persiste o registro de presença e exporta o comprovante."""
 
@@ -198,17 +227,15 @@ class AttendanceService:
         # leitura do paciente, verificação biométrica, INSERT do registro e geração do
         # comprovante. Sem isso, uma remoção concorrente pode anonimizar o paciente entre
         # o get_patient e o create_record, gerando recibo com PII fora do staging.
-        with self.patient_repository.patient_operation_lock(patient_id):
-            patient = self.patient_repository.get_patient(patient_id)
-            if patient is None:
-                raise ValueError("Paciente não encontrado.")
-            assert patient.id is not None
-            if not patient.biometric_template:
-                raise ValueError("O paciente selecionado ainda não possui biometria cadastrada.")
-
+        lock = self.patient_repository.patient_operation_lock(patient_id, viewer_unit_id=viewer_unit_id)
+        with business_transaction(self.database_path), lock:
+            self._check_interval(patient_id, minimum_interval_seconds)
             verification = self._verify_biometrics(
-                cleaned_biometric, patient.biometric_template
+                cleaned_biometric, self.patient_repository.verification_template(patient_id)
             )
+            patient = self.patient_repository.get_patient(patient_id, purpose="receipt", viewer_unit_id=viewer_unit_id)
+            if patient is None or patient.id is None:
+                raise ValueError("Paciente não encontrado.")
 
             record_data = AttendanceRecordWriteData(
                 patient_id=patient.id,
@@ -219,30 +246,31 @@ class AttendanceService:
                 notes=cleaned_notes,
             )
             record_id = self.repository.create_record(record_data)
-            exported_file: Path | None = None
-            try:
-                exported_file = self.receipt_archive.export_receipt(
-                    record_id=record_id,
-                    patient=patient,
-                    check_in_at=record_data.check_in_at,
-                    notes=cleaned_notes,
-                    biometric_mode=verification.provider,
-                    biometric_score=verification.score,
-                )
-                self.repository.set_exported_file(
-                    record_id,
-                    self.receipt_archive.to_stored_receipt_path(exported_file),
-                )
-            except (OSError, RuntimeError, ValueError, DatabaseError) as error:
-                self._rollback_failed_attendance(record_id, exported_file)
-                raise RuntimeError(
-                    "Não foi possível gerar o comprovante do atendimento."
-                ) from error
+            return self._issue(record_id, patient, record_data, on_recorded)
 
-            record = self.get_record(record_id)
-            if record is None:
-                raise RuntimeError("Não foi possível recuperar o registro criado.")
-            return record
+    def _issue(self, record_id: int, patient: Patient, data: AttendanceRecordWriteData, on_recorded) -> AttendanceRecord:
+        try:
+            path = self.receipt_archive.export_receipt(
+                record_id=record_id, patient=patient, check_in_at=data.check_in_at, notes=data.notes,
+                biometric_mode=data.biometric_mode, biometric_score=data.biometric_score,
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            raise RuntimeError("Não foi possível gerar o comprovante do atendimento.") from error
+        try:
+            return self._attach_receipt(record_id, path, on_recorded)
+        except BaseException:
+            # O COMMIT ainda não foi tentado. Se o próprio COMMIT falhar, conservar o arquivo para conferência.
+            path.unlink(missing_ok=True)
+            raise
+
+    def _attach_receipt(self, record_id: int, path: Path, on_recorded) -> AttendanceRecord:
+        self.repository.set_exported_file(record_id, self.receipt_archive.to_stored_receipt_path(path))
+        record = self.get_record(record_id)
+        if record is None or not record.exported_file:
+            raise RuntimeError("Não foi possível recuperar o registro criado.")
+        if on_recorded:
+            on_recorded(record_id)
+        return record
 
     def get_record(
         self,
@@ -253,6 +281,9 @@ class AttendanceService:
         """Obtém um registro."""
         return self.repository.get_record(record_id, viewer_unit_id=viewer_unit_id)
 
+    def read_record_receipt(self, record: AttendanceRecord) -> str:
+        return self.receipt_archive.read_for_record(record.exported_file, record.id)
+
     def read_receipt(self, exported_file: str) -> str:
         """Le comprovante."""
         return self.receipt_archive.read_receipt(exported_file)
@@ -260,17 +291,6 @@ class AttendanceService:
     def resolve_receipt_path(self, exported_file: str) -> Path | None:
         """Resolve comprovante caminho."""
         return self.receipt_archive.resolve_receipt_path(exported_file)
-
-    def _rollback_failed_attendance(
-        self,
-        record_id: int,
-        exported_file: Path | None,
-    ) -> None:
-        """Limpa o arquivo parcial e remove o registro quando o comprovante falha."""
-
-        if exported_file is not None and exported_file.exists():
-            exported_file.unlink()
-        self.repository.delete_record(record_id)
 
     def _resolve_period_range(self, *, period: str, reference: str) -> tuple[str, str]:
         """Resolve period intervalo."""

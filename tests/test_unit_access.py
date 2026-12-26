@@ -20,8 +20,6 @@ from app.services.patient_service import PatientService
 from app.web_support import viewer_unit_id
 from tests.postgres_helpers import drop_test_schema, require_postgres_url
 
-PHOTO_DATA_URL = "data:image/jpeg;base64,/9j/2Q=="
-
 
 def _make_user(
     *,
@@ -62,10 +60,10 @@ class CanAccessPatientLogicTests(unittest.TestCase):
         self.assertFalse(can_access_patient(user, patient_unit_id=99))
         self.assertTrue(can_access_patient(user, patient_unit_id=None))
 
-    def test_patient_without_unit_is_accessible_by_all(self) -> None:
-        """A-08: paciente sem unidade (legado) é acessível por qualquer usuário."""
+    def test_assigned_user_cannot_access_unitless_patient(self) -> None:
+        """A-08: um cadastro sem unidade não deve aparecer em outras unidades."""
         user = _make_user(role=ROLE_RECEPCAO, unit_id=5)
-        self.assertTrue(can_access_patient(user, patient_unit_id=None))
+        self.assertFalse(can_access_patient(user, patient_unit_id=None))
 
     def test_user_with_unit_can_access_same_unit_patient(self) -> None:
         """A-08: usuário da unidade X acessa paciente da unidade X."""
@@ -82,7 +80,7 @@ class CanAccessPatientLogicTests(unittest.TestCase):
         auditor = _make_user(role=ROLE_AUDITORIA, unit_id=7)
         self.assertTrue(can_access_patient(auditor, patient_unit_id=7))
         self.assertFalse(can_access_patient(auditor, patient_unit_id=8))
-        self.assertTrue(can_access_patient(auditor, patient_unit_id=None))
+        self.assertFalse(can_access_patient(auditor, patient_unit_id=None))
 
 
 class ViewerUnitScopeTests(unittest.TestCase):
@@ -110,8 +108,7 @@ class ViewerUnitScopeTests(unittest.TestCase):
     def test_unitless_non_admin_gets_restrictive_sentinel(self) -> None:
         """A-08: não-admin SEM unidade recebe o sentinel restritivo, não visão global.
 
-        O sentinel (-1) nunca corresponde a uma unidade real, então o filtro SQL
-        'unit_id = %s OR unit_id IS NULL' reduz a listagem ao pool sem unidade.
+        O filtro SQL converte o marcador -1 em NULL para incluir só cadastros sem unidade.
         """
         session = self._session_for(_make_user(role=ROLE_RECEPCAO, unit_id=None))
         self.assertEqual(viewer_unit_id(session), UNASSIGNED_UNIT_SENTINEL)
@@ -359,7 +356,7 @@ class PatientUnitAccessTests(unittest.TestCase):
     def test_sentinel_scope_lists_only_unitless_patients(self) -> None:
         """A-08: o sentinel restringe listagem/contagem ao pool de pacientes sem unidade."""
         unit = self.auth_service.create_unit(name="Unidade Restrita")
-        self.patient_service.create_patient(
+        assigned = self.patient_service.create_patient(
             full_name="Paciente Com Unidade",
             document_id="CPF-SENT-001",
             birth_date="1980-01-01",
@@ -377,6 +374,14 @@ class PatientUnitAccessTests(unittest.TestCase):
             biometric_sample="sample-sent-002",
         )
 
+        self.assertEqual(self.patient_service.count_patients(viewer_unit_id=unit.id), 1)
+        self.assertEqual(self.patient_service.count_patients_with_biometrics(viewer_unit_id=unit.id), 1)
+        self.assertEqual(self.patient_service.list_patients(search="CPF-SENT-002", viewer_unit_id=unit.id), [])
+        self.assertEqual(self.patient_service.list_patients(search="Sem Unidade", viewer_unit_id=unit.id), [])
+        get_candidate = self.patient_service.get_attendance_candidate
+        self.assertEqual(get_candidate(assigned.id, viewer_unit_id=unit.id).document_id, "CPF-SENT-001")
+        self.assertIsNone(get_candidate(unitless.id, viewer_unit_id=unit.id))
+        self.assertIsNone(get_candidate(assigned.id, viewer_unit_id=UNASSIGNED_UNIT_SENTINEL))
         patients = self.patient_service.list_patients(
             viewer_unit_id=UNASSIGNED_UNIT_SENTINEL
         )

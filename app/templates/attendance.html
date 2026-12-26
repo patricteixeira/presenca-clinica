@@ -1,44 +1,54 @@
 {% extends "layout.html" %}
-{% from "_macros.html" import page_header, page_stat, text_input, textarea %}
+{% from "_macros.html" import patient_search, sample_input, textarea %}
 {% block page_title %}Presença{% endblock %}
 {% block content %}
-        {{ page_header(
-            "Atendimento",
-            "Registro de presença",
-            "Confirme o atendimento com biometria e gere o comprovante sem sair da tela.",
-            aside=page_stat("Pacientes aptos", patient_options|length|string) ~ page_stat("Último comprovante", receipt_id_label),
-        ) }}
-        <section class="panel-grid narrow-left">
-          <article class="panel">
-            <p class="eyebrow">Triagem</p>
-            <h1>Registrar presença</h1>
-            <p class="lead">Fluxo preparado para integrar o leitor real depois, sem complicar a operação atual.</p>
-            <form method="post" action="/attendance" class="stack">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <label>
-                <span>Paciente</span>
-                {# Documento e prontuário chegam MASCARADOS da rota (LGPD): o HTML
-                   desta página nunca carrega o CPF completo de todos os pacientes. #}
-                <select name="patient_id">{% for option in patient_options %}<option value="{{ option.id }}"{% if selected_patient_id == option.id|string %} selected{% endif %}>{{ option.label }}</option>{% else %}<option value="">Nenhum paciente com biometria ativa</option>{% endfor %}</select>
-              </label>
-              {{ text_input("Amostra biométrica", "biometric_sample", form_biometric_sample, "Informe o token biométrico", "Depois, este campo pode ser trocado pela leitura do dispositivo real.") }}
-              {{ textarea("Observações do atendimento", "notes", form_notes, "Detalhes opcionais do atendimento") }}
-              <div class="actions">
-                <button type="submit">Confirmar presença</button>
-                <a class="ghost" href="/records">Ver histórico</a>
-              </div>
-            </form>
-          </article>
-          <article class="panel accent">
-            <div class="header-row">
-              <div>
-                <p class="eyebrow">Comprovante</p>
-                <h2>Ultima confirmação</h2>
-                <p class="lead">Visualize o texto gerado antes de abrir a versao completa.</p>
-              </div>
-              {% if not record_id %}<span class="muted">Sem comprovante recente.</span>{% elif can_preview_receipt %}<a href="/receipts/{{ record_id }}.txt">Abrir comprovante</a>{% else %}<a href="{{ receipt_reauth_href|safe }}">Liberar comprovante</a>{% endif %}
-            </div>
-            <pre class="receipt">{{ receipt_text }}</pre>
-          </article>
-        </section>
+{% if patient %}
+<section class="panel workstation">
+  <p class="eyebrow">Registro de presença</p>
+  <h1>Confirmar atendimento</h1>
+  <p class="lead">Confira o nome e os documentos antes de continuar.</p>
+  <div class="selected-patient">
+    <div>
+      <h2>{{ patient.name }}</h2>
+      <p>Documento {{ patient.document }}{% if patient.medical %} · Prontuário {{ patient.medical }}{% endif %}</p>
+    </div>
+    <a href="/attendance">Trocar paciente</a>
+  </div>
+  <form method="post" action="/attendance" class="stack" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="patient_id" value="{{ patient.id }}">
+    {{ sample_input(allow_manual_sample) }}
+    <details{% if form_notes %} open{% endif %}>
+      <summary>Observações do atendimento <small>Opcional</small></summary>
+      {{ textarea("Observações", "notes", form_notes, "Informações adicionais") }}
+    </details>
+    <div class="actions">
+      <button type="submit"{% if not allow_manual_sample %} disabled{% endif %}>Confirmar presença</button>
+      <a class="ghost" href="/">Cancelar</a>
+    </div>
+  </form>
+</section>
+{% elif record_id %}
+<section class="panel workstation">
+  <div class="confirmation">
+    <span class="check" aria-hidden="true">✓</span>
+    <div role="status"><h1>Presença confirmada</h1><p>{{ patient_name }} · {{ check_in }}</p></div>
+  </div>
+  {% if can_preview_receipt %}<pre class="receipt">{{ receipt_text }}</pre>
+  {% else %}<p class="lead">{{ receipt_text }}</p>{% endif %}
+  <div class="actions spaced-top">
+    <a class="primary" href="/attendance">Próximo atendimento</a>
+    {% if can_preview_receipt %}<a class="ghost" href="/receipts/{{ record_id }}.txt">Abrir comprovante</a>
+    {% else %}<a class="ghost" href="{{ receipt_reauth_href }}">Liberar comprovante</a>{% endif %}
+  </div>
+</section>
+{% else %}
+<section class="panel lookup-panel">
+  <p class="eyebrow">Registro de presença</p>
+  <h1>Encontre o paciente</h1>
+  <p class="lead">Busque pelo nome ou pelo número completo do documento ou prontuário.</p>
+  {{ patient_search(csrf_token, can_create=can_patients_edit) }}
+  <a href="/patients">Ver pacientes cadastrados <span aria-hidden="true">→</span></a>
+</section>
+{% endif %}
 {% endblock %}

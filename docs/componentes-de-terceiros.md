@@ -15,20 +15,22 @@ avisos originais distribuídos nos pacotes.
 | itsdangerous | 2.2.0 | BSD License | [LICENSE.txt](terceiros/licencas/itsdangerous/LICENSE.txt) |
 | Jinja2 | 3.1.6 | BSD License | [LICENSE.txt](terceiros/licencas/jinja2/LICENSE.txt) |
 | MarkupSafe | 3.0.3 | BSD-3-Clause | [LICENSE.txt](terceiros/licencas/markupsafe/LICENSE.txt) |
+| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | [LICENSE.txt](terceiros/licencas/numpy/LICENSE.txt) |
 | psycopg | 3.3.4 | LGPL-3.0-only | [LICENSE.txt](terceiros/licencas/psycopg/LICENSE.txt) |
 | psycopg-binary | 3.3.4 | LGPL-3.0-only | [LICENSE.txt](terceiros/licencas/psycopg-binary/LICENSE.txt) |
 | psycopg-pool | 3.3.1 | LGPL-3.0-only | [LICENSE.txt](terceiros/licencas/psycopg-pool/LICENSE.txt) |
 | pycparser | 3.0 | BSD-3-Clause | [LICENSE](terceiros/licencas/pycparser/LICENSE) |
 | PyOTP | 2.10.0 | MIT | [LICENSE](terceiros/licencas/pyotp/LICENSE) |
 | qrcode | 8.2 | BSD | [LICENSE](terceiros/licencas/qrcode/LICENSE) |
+| simplejpeg | 1.10.1 | MIT | [LICENSE](terceiros/licencas/simplejpeg/LICENSE) |
 | typing_extensions | 4.16.0 | PSF-2.0 | [LICENSE](terceiros/licencas/typing-extensions/LICENSE) |
 | tzdata | 2026.3 | Apache-2.0 | [LICENSE](terceiros/licencas/tzdata/LICENSE), [LICENSE_APACHE](terceiros/licencas/tzdata/LICENSE_APACHE) |
 | waitress | 3.0.2 | ZPL 2.1 | [LICENSE.txt](terceiros/licencas/waitress/LICENSE.txt) |
-| Werkzeug | 3.1.8 | BSD-3-Clause | [LICENSE.txt](terceiros/licencas/werkzeug/LICENSE.txt) |
+| Werkzeug | 3.1.9 | BSD-3-Clause | [LICENSE.txt](terceiros/licencas/werkzeug/LICENSE.txt) |
 
 ## Alcance e atualização
 
-Esta lista cobre os 19 pacotes Python do lock de runtime. Não é inventário completo
+Esta lista cobre os 21 pacotes Python do lock de runtime. Não é inventário completo
 da imagem Linux, bibliotecas nativas eventualmente embutidas nas wheels, navegador,
 PostgreSQL instalado, drivers ou SDK do futuro leitor. Preserve os avisos também
 distribuídos nesses componentes e confira as obrigações conforme a forma de

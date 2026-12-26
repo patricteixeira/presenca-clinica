@@ -9,9 +9,11 @@ from pathlib import Path
 from app.config import DATABASE_PATH
 from app.database import get_connection
 from app.models import Session, User
+from app.services import access_policy
 from app.services.auth_common import (
     AuthenticatedSession,
     SESSION_STAGE_ACTIVE,
+    SESSION_STAGE_MFA_PENDING,
     _as_timestamp,
     _now_utc,
     _parse_timestamp,
@@ -44,6 +46,7 @@ class AuthSessionRepository:
         *,
         user: User,
         auth_stage: str = SESSION_STAGE_ACTIVE,
+        context_hash: str = "",
     ) -> tuple[str, Session]:
         """Cria uma sessão.
 
@@ -57,6 +60,7 @@ class AuthSessionRepository:
         expires_at = self._calculate_expiration(created_at=now, last_seen_at=now)
 
         with get_connection(database_path=self.database_path) as connection:
+            connection.execute("SELECT id FROM users WHERE id = %s FOR UPDATE", (user.id,))
             connection.execute(
                 "DELETE FROM sessions WHERE user_id = %s",
                 (user.id,),
@@ -70,9 +74,9 @@ class AuthSessionRepository:
                     created_at,
                     last_seen_at,
                     expires_at,
-                    auth_stage
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
+                    auth_stage, context_hash
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING *
                 """,
                 (
                     user.id,
@@ -81,16 +85,31 @@ class AuthSessionRepository:
                     _as_timestamp(now),
                     _as_timestamp(now),
                     _as_timestamp(expires_at),
-                    auth_stage,
+                    auth_stage, context_hash,
                 ),
             )
-            inserted = cursor.fetchone()
-            session_id = int(inserted["id"])
-
-        session = self.get_session_by_id(session_id)
-        if session is None:
-            raise RuntimeError("Não foi possível recuperar a sessão criada.")
+            session = self._row_to_session(cursor.fetchone())
         return token, session
+
+    def revoke_all_sessions(self) -> None:
+        """Encerra todas as sessões, inclusive a do administrador solicitante."""
+        with get_connection(database_path=self.database_path) as connection:
+            connection.execute("DELETE FROM sessions")
+
+    def is_current(self, token: str, check: str, context_hash: str) -> bool:
+        """Consulta de revogação sem renovar prazos por atividade automática da aba."""
+        if not token or not check or not check.isascii() or len(check) > 128:
+            return False
+        with get_connection(self.database_path) as db:
+            row = db.execute("""
+                SELECT u.username, u.role, u.unit_id FROM sessions s JOIN users u ON s.user_id = u.id
+                WHERE s.token_digest = %s AND s.csrf_token = %s AND s.context_hash = %s
+                  AND u.is_active AND s.expires_at > %s
+            """, (self.security.hash_session_token(token), check, context_hash, _as_timestamp())).fetchone()
+        if row and not access_policy.allowed(row["username"], row["role"], row["unit_id"]):
+            self.destroy_session(token)
+            return False
+        return bool(row)
 
     def get_authenticated_session(self, token: str | None) -> AuthenticatedSession | None:
         """Obtém a sessão autenticada."""
@@ -111,6 +130,7 @@ class AuthSessionRepository:
                     sessions.last_seen_at AS session_last_seen_at,
                     sessions.expires_at AS session_expires_at,
                     sessions.auth_stage AS session_auth_stage,
+                    sessions.context_hash AS session_context_hash,
                     sessions.reauthenticated_at AS session_reauthenticated_at,
                     sessions.reauthenticated_until AS session_reauthenticated_until,
                     sessions.reauth_scope AS session_reauth_scope,
@@ -138,15 +158,16 @@ class AuthSessionRepository:
         now = _now_utc()
         expires_at = self._calculate_expiration(created_at=created_at, last_seen_at=now)
         with get_connection(database_path=self.database_path) as connection:
-            connection.execute(
+            updated = connection.execute(
                 """
                 UPDATE sessions
                 SET last_seen_at = %s, expires_at = %s
-                WHERE id = %s
+                WHERE id = %s AND token_digest = %s AND expires_at > %s
+                RETURNING *
                 """,
-                (_as_timestamp(now), _as_timestamp(expires_at), session.id),
-            )
-        refreshed = self.get_session_by_id(session.id)
+                (_as_timestamp(now), _as_timestamp(expires_at), session.id, token_digest, _as_timestamp(now)),
+            ).fetchone()
+        refreshed = self._row_to_session(updated) if updated else None
         if refreshed is None:
             return None
         user = self.user_repository.row_to_user(row, prefix="user_")
@@ -213,56 +234,62 @@ class AuthSessionRepository:
                 (_as_timestamp(),),
             )
 
-    def activate_session(self, session_id: int | None) -> Session | None:
-        """Ativa a sessão."""
+    def activate_session(self, session_id: int | None) -> str | None:
+        """Troca as credenciais no mesmo comando que confirma o segundo fator."""
         if session_id is None:
             return None
+        token = secrets.token_urlsafe(32)
+        digest = self.security.hash_session_token(token)
         with get_connection(database_path=self.database_path) as connection:
-            connection.execute(
+            activated = connection.execute(
                 """
                 UPDATE sessions
-                SET auth_stage = %s, reauthenticated_at = '', reauthenticated_until = '',
+                SET auth_stage = %s, token_digest = %s, csrf_token = %s,
+                    reauthenticated_at = '', reauthenticated_until = '',
                     reauth_scope = '', reauth_reason_hash = '', reauth_target_id = 0
-                WHERE id = %s
+                WHERE id = %s AND auth_stage = %s AND expires_at > %s
+                RETURNING user_id
                 """,
-                (SESSION_STAGE_ACTIVE, session_id),
-            )
-        return self.get_session_by_id(session_id)
+                (SESSION_STAGE_ACTIVE, digest, secrets.token_urlsafe(24), session_id, SESSION_STAGE_MFA_PENDING,
+                 _as_timestamp()),
+            ).fetchone()
+            self._record_access(connection, activated)
+        return token if activated else None
+
+    @staticmethod
+    def _record_access(connection, activated) -> None:
+        if activated:
+            connection.execute("UPDATE users SET access_reference = CURRENT_TIMESTAMP WHERE id = %s", (activated["user_id"],))
 
     def mark_session_reauthenticated(
         self,
-        session_id: int,
+        session: Session,
         *,
         scope: str,
         reason_hash: str,
         window_minutes: int,
         target_id: int = 0,
-    ) -> Session | None:
-        """Marca a sessão como reautenticada (A-05: binda também ao target_id)."""
+    ) -> str | None:
+        """Concede o escopo à nova credencial, invalidando a anterior na mesma transação."""
         now = _now_utc()
         until = now + timedelta(minutes=max(1, int(window_minutes)))
+        token = secrets.token_urlsafe(32)
+        digest = self.security.hash_session_token(token)
         with get_connection(database_path=self.database_path) as connection:
-            connection.execute(
+            row = connection.execute(
                 """
                 UPDATE sessions
-                SET
-                    reauthenticated_at = %s,
-                    reauthenticated_until = %s,
-                    reauth_scope = %s,
-                    reauth_reason_hash = %s,
-                    reauth_target_id = %s
-                WHERE id = %s
+                SET token_digest = %s, csrf_token = %s, reauthenticated_at = %s,
+                    reauthenticated_until = %s, reauth_scope = %s,
+                    reauth_reason_hash = %s, reauth_target_id = %s
+                WHERE id = %s AND token_digest = %s AND auth_stage = %s AND expires_at > %s
+                RETURNING id
                 """,
-                (
-                    _as_timestamp(now),
-                    _as_timestamp(until),
-                    scope.strip()[:64],
-                    reason_hash,
-                    max(0, int(target_id)),
-                    session_id,
-                ),
-            )
-        return self.get_session_by_id(session_id)
+                (digest, secrets.token_urlsafe(24), _as_timestamp(now), _as_timestamp(until),
+                 scope.strip()[:64], reason_hash, max(0, int(target_id)), session.id,
+                 session.token_digest, SESSION_STAGE_ACTIVE, _as_timestamp(now)),
+            ).fetchone()
+        return token if row else None
 
     def clear_session_reauthentication(self, session_id: int | None) -> Session | None:
         """Limpa o estado de reautenticação da sessão."""
@@ -299,7 +326,8 @@ class AuthSessionRepository:
             created_at=field("created_at"),
             last_seen_at=field("last_seen_at"),
             expires_at=field("expires_at"),
-            auth_stage=field("auth_stage") or SESSION_STAGE_ACTIVE,
+            auth_stage=field("auth_stage") or "",
+            context_hash=field("context_hash") or "",
             reauthenticated_at=field("reauthenticated_at") or "",
             reauthenticated_until=field("reauthenticated_until") or "",
             reauth_scope=field("reauth_scope") or "",

@@ -7,13 +7,17 @@ sessões neste estágio cheguem aqui; o estágio ativo é redirecionado para o p
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING
 
-from flask import Blueprint, Response, abort, current_app, g, make_response, render_template, request
+from flask import Blueprint, Response, abort, current_app, g, render_template, request
+from itsdangerous import BadData, URLSafeTimedSerializer
 
 from app.config import APP_TITLE
 from app.services import two_factor
 from app.services.auth_common import SESSION_STAGE_MFA_PENDING
+from app.web_render import html_response as _html_response, redirect_response as _redirect_response
+from app.web_security import build_session_cookie
 
 if TYPE_CHECKING:
     from app.web import PresencaClinicaWebApp
@@ -21,7 +25,7 @@ if TYPE_CHECKING:
 mfa_bp = Blueprint("mfa", __name__)
 
 # Campos aceitos nos formulários de MFA — qualquer extra vira 400 (mesmo contrato do login).
-_SETUP_FIELDS = {"csrf_token", "secret", "backup_codes", "code"}
+_SETUP_FIELDS = {"csrf_token", "proposal", "code"}
 _VERIFY_FIELDS = {"csrf_token", "code"}
 
 
@@ -37,25 +41,23 @@ def _pending_session():
     return auth_session
 
 
-def _html_response(html: str, *, status: str = "200 OK") -> Response:
-    """Resposta HTML com status em Title Case (Werkzeug normaliza para MAIÚSCULAS)."""
-    response = make_response(html, int(status.split(" ", 1)[0]))
-    response.status = status
-    response.headers["Content-Type"] = "text/html; charset=utf-8"
-    return response
+def _proposal_serializer(auth_session) -> URLSafeTimedSerializer:
+    """O QR e os códigos são visíveis ao titular, mas só o servidor pode propor o cadastro."""
+    session = auth_session.session
+    salt = f"mfa-enrollment:{session.id}:{session.csrf_token}"
+    return URLSafeTimedSerializer(
+        _legacy().auth_service.secret_key, salt=salt, signer_kwargs={"digest_method": hashlib.sha256}
+    )
 
 
-def _redirect_response(location: str, *, set_cookie: str | None = None) -> Response:
-    """Resposta 303 sanitizada contra header injection."""
-    safe_location = location or "/"
-    if any(ord(c) < 32 or ord(c) == 127 for c in safe_location):
-        safe_location = "/"
-    response = make_response("", 303)
-    response.status = "303 See Other"
-    response.headers["Location"] = safe_location
-    if set_cookie:
-        response.headers["Set-Cookie"] = set_cookie
-    return response
+def _read_proposal(auth_session, proposal: str) -> tuple[str, list[str]]:
+    if not proposal or len(proposal) > 1024:
+        abort(400)
+    try:
+        secret, codes = _proposal_serializer(auth_session).loads(proposal, max_age=300)
+    except (BadData, ValueError, TypeError):
+        abort(400)
+    return secret, codes
 
 
 def _validate_csrf(auth_session, form_token: str) -> bool:
@@ -81,7 +83,7 @@ def mfa_setup_get() -> Response:
         secret=secret,
         qr_svg=qr_svg,
         backup_codes=backup_codes,
-        backup_codes_field=" ".join(backup_codes),
+        proposal=_proposal_serializer(auth_session).dumps([secret, backup_codes]),
         error_message="",
     )
     return _html_response(html)
@@ -96,13 +98,14 @@ def mfa_setup_post() -> Response:
 
     if not _validate_csrf(auth_session, form.get("csrf_token", "")):
         abort(403)
-    if sorted(f for f in form if f not in _SETUP_FIELDS):
-        abort(400)
     if legacy.auth_service.is_mfa_enrolled(auth_session.user):
         abort(403)
-
-    secret = form.get("secret", "")
-    backup_codes = [code for code in form.get("backup_codes", "").split(" ") if code]
+    if set(form) != _SETUP_FIELDS:
+        abort(400)
+    if legacy.auth_service.get_mfa_locked_until(auth_session.user.username, g.client_source):
+        return _render_verify_locked(auth_session)
+    proposal = form["proposal"]
+    secret, backup_codes = _read_proposal(auth_session, proposal)
     state = legacy.auth_service.complete_mfa_enrollment(
         auth_session.user,
         secret=secret,
@@ -110,11 +113,13 @@ def mfa_setup_post() -> Response:
         backup_codes=backup_codes,
     )
     if state is None:
-        return _render_setup_error(auth_session, secret, backup_codes)
+        legacy.auth_service.register_failed_mfa(auth_session.user.username, g.client_source)
+        return _render_setup_error(auth_session, secret, backup_codes, proposal)
+    legacy.auth_service.clear_mfa_failures(username=auth_session.user.username)
     return _promote_and_redirect(auth_session, action="auth.mfa_enrolled")
 
 
-def _render_setup_error(auth_session, secret: str, backup_codes: list[str]) -> Response:
+def _render_setup_error(auth_session, secret: str, backup_codes: list[str], proposal: str) -> Response:
     """Reapresenta o formulário de cadastro preservando segredo e códigos."""
     legacy = _legacy()
     qr_svg = ""
@@ -139,7 +144,7 @@ def _render_setup_error(auth_session, secret: str, backup_codes: list[str]) -> R
         secret=secret,
         qr_svg=qr_svg,
         backup_codes=backup_codes,
-        backup_codes_field=" ".join(backup_codes),
+        proposal=proposal,
         error_message="Código inválido. Confira o app autenticador e tente novamente.",
     )
     return _html_response(html, status="400 Bad Request")
@@ -183,7 +188,7 @@ def mfa_verify_post() -> Response:
         return _render_verify_locked(auth_session)
     if not legacy.auth_service.verify_mfa_challenge(auth_session.user, form.get("code", "")):
         return _render_verify_error(auth_session)
-    legacy.auth_service.clear_login_throttles(username=username)
+    legacy.auth_service.clear_mfa_failures(username=username)
     return _promote_and_redirect(auth_session, action="auth.mfa_verified")
 
 
@@ -197,7 +202,7 @@ def _render_verify_error(auth_session) -> Response:
         entity_type="session",
         entity_id=auth_session.session.id,
         status="failure",
-        route="/mfa",
+        route=request.path,
         source=g.client_source,
         metadata={"reason_code": "invalid_totp"},
     )
@@ -217,7 +222,7 @@ def _render_verify_locked(auth_session) -> Response:
         entity_type="session",
         entity_id=auth_session.session.id,
         status="denied",
-        route="/mfa",
+        route=request.path,
         source=g.client_source,
         metadata={"reason_code": "lockout"},
     )
@@ -232,7 +237,9 @@ def _render_verify_locked(auth_session) -> Response:
 def _promote_and_redirect(auth_session, *, action: str) -> Response:
     """Promove a sessão para ``active`` e segue para o painel."""
     legacy = _legacy()
-    legacy.auth_service.promote_session(auth_session.session.id)
+    token = legacy.auth_service.promote_session(auth_session.session.id)
+    if not token:
+        abort(403)
     legacy.audit_service.log_event(
         actor_user_id=auth_session.user.id,
         action=action,
@@ -241,4 +248,5 @@ def _promote_and_redirect(auth_session, *, action: str) -> Response:
         route=request.path,
         source=g.client_source,
     )
-    return _redirect_response("/")
+    cookie = build_session_cookie(token, is_secure_request=g.is_secure_request)
+    return _redirect_response("/", set_cookie=cookie)

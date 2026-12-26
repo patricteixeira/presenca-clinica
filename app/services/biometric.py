@@ -5,16 +5,21 @@ import hashlib
 import hmac
 import importlib
 import inspect
+import os
+from pathlib import Path
+import re
+from importlib.machinery import PathFinder
 import json
 import secrets
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
+from app import config
 from app.config import APP_BIOMETRIC_PROVIDER
 from app.services.auth_common import _as_timestamp
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class BiometricTemplate:
     """Representa o modelo biométrico trocado entre os serviços."""
     provider: str
@@ -162,6 +167,24 @@ class MockBiometricProvider:
         return sample.strip()
 
 
+def _approved_adapter(module_name: str, class_name: str) -> Path:
+    """O adaptador instalado deve ser um módulo simples, sem importar pacotes pais."""
+    expected = os.getenv("APP_BIOMETRIC_PROVIDER_SHA256", "").lower()
+    if not module_name.isidentifier() or not class_name.isidentifier() or not re.fullmatch("[a-f0-9]{64}", expected):
+        raise RuntimeError("Defina o módulo simples e o resumo do adaptador homologado.")
+    spec = PathFinder.find_spec(module_name)
+    if not spec or not spec.origin or spec.submodule_search_locations is not None:
+        raise RuntimeError("O adaptador precisa de um arquivo de origem verificável.")
+    path = Path(spec.origin)
+    if path.suffix != ".py" or path.is_symlink() or not path.is_file():
+        raise RuntimeError("Origem inválida para o adaptador.")
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != expected:
+        raise RuntimeError("Versão do adaptador não autorizada.")
+    return path.resolve()
+
+
 def resolve_biometric_provider(spec: str | None = None) -> BiometricProvider:
     """Instancia o provider biométrico configurado em APP_BIOMETRIC_PROVIDER.
 
@@ -186,6 +209,7 @@ def resolve_biometric_provider(spec: str | None = None) -> BiometricProvider:
             f"APP_BIOMETRIC_PROVIDER='{clean_spec}' inválido: use o formato "
             "'modulo:Classe' (ex.: 'integracao.leitor:LeitorExemplo')."
         )
+    approved = _approved_adapter(module_name, class_name) if config.APP_ENV == "production" else None
     try:
         module = importlib.import_module(module_name)
     except ImportError as error:
@@ -193,6 +217,8 @@ def resolve_biometric_provider(spec: str | None = None) -> BiometricProvider:
             f"APP_BIOMETRIC_PROVIDER aponta para módulo não importável "
             f"'{module_name}': {error}"
         ) from error
+    if approved and (not module.__file__ or Path(module.__file__).resolve() != approved):
+        raise RuntimeError("Origem do conector não confere com a autorização.")
     provider_class = getattr(module, class_name, None)
     if provider_class is None:
         raise RuntimeError(

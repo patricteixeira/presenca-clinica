@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -102,10 +101,7 @@ def seed_demo_attendance() -> tuple[int, int]:
     # O guard vem ANTES de qualquer serviço: nada toca o banco se ele recusar.
     # (seed_demo_patients repete a checagem, mas o APP_ENV patchado em testes é
     # o deste módulo — cada script valida o próprio ambiente.)
-    ensure_demo_seed_allowed(
-        app_env=APP_ENV,
-        allow_flag=os.getenv("APP_ALLOW_DEMO_SEED", ""),
-    )
+    ensure_demo_seed_allowed(app_env=APP_ENV)
     seed_demo_patients()
     patient_service = PatientService(initialize_runtime=True)
     attendance_service = AttendanceService(initialize_runtime=True)

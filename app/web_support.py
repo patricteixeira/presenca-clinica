@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 from app.config import DEFAULT_PAGE_SIZE
 from app.formatting import format_date_pt_br, format_datetime_pt_br
-from app.models import AttendanceRecord, Patient
+from app.models import AttendanceRecord, PatientSummary
 from app.services.auth_common import UNASSIGNED_UNIT_SENTINEL
 from app.services.auth_service import (
     ROLE_ADMIN,
@@ -42,6 +42,9 @@ _STATUS_MESSAGES = {
     "session_refreshed": "Sessão encerrada. Entre novamente com as políticas atualizadas.",
     "user_saved": "Usuário criado com sucesso.",
     "user_updated": "Usuário atualizado com sucesso.",
+    "pending_approval": "Aguardando outro administrador confirmar a mesma operação em até dez minutos.",
+    "reset_requested": "O titular tem 15 minutos para recuperar a senha na tela de login.",
+    "revoked": "Sessões encerradas.",
     "mfa_reset": "Segundo fator (MFA) zerado. O usuário fará novo cadastro no próximo login.",
 }
 
@@ -75,7 +78,7 @@ def viewer_unit_id(auth_session: AuthenticatedSession | None) -> int | None:
     """Unidade do espectador para isolamento por unidade (A-08).
 
     - Admin (ou ausência de sessão, já barrada antes pelo login): None = sem filtro.
-    - Não-admin com unidade: filtra pela própria unidade (+ pool sem unidade).
+    - Não-admin com unidade: filtra apenas pela própria unidade.
     - Não-admin SEM unidade: sentinel restritivo — vê apenas o pool sem unidade.
       Visão global é exclusiva do papel admin; herdá-la por falta de configuração
       era o bypass apontado nas recomendações de segurança de 2026-05-31.
@@ -126,7 +129,8 @@ def lockout_message(retry_after_seconds: int, *, action_label: str = "login") ->
 def page_from_query(query: dict[str, list[str]]) -> int:
     """Extrai o número da página a partir da query string."""
     raw = (query.get("page") or ["1"])[0]
-    return int(raw) if raw.isdigit() and int(raw) > 0 else 1
+    page = int_or_none(raw)
+    return page if page and page <= 1_000_000 else 1
 
 
 def single_value(source: dict[str, list[str]], key: str) -> str:
@@ -137,7 +141,10 @@ def single_value(source: dict[str, list[str]], key: str) -> str:
 
 def int_or_none(value: str) -> int | None:
     """Converte o valor informado para inteiro quando a entrada é válida."""
-    return int(value) if value and value.isdigit() else None
+    if not value or len(value) > 10 or not value.isascii() or not value.isdecimal():
+        return None
+    number = int(value)
+    return number if 0 < number <= 2_147_483_647 else None
 
 
 def pagination_context(
@@ -170,7 +177,7 @@ def pagination_context(
     }
 
 
-def patient_to_dict(patient: Patient) -> dict[str, Any]:
+def patient_to_dict(patient: PatientSummary) -> dict[str, Any]:
     """Serializa um paciente em dicionário para consumo web/JSON."""
     return {
         "id": patient.id,
@@ -206,7 +213,7 @@ def sanitize_next_path(value: str) -> str:
     clean = (value or "").strip()
     if any(ord(character) < 32 or ord(character) == 127 for character in clean):
         return "/"
-    if not clean.startswith("/") or clean.startswith("//"):
+    if not clean.startswith("/") or clean.startswith("//") or "\\" in clean or len(clean) > 240:
         return "/"
     parts = urlsplit(clean)
     if parts.scheme or parts.netloc:

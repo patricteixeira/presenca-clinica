@@ -18,8 +18,11 @@
 | `psycopg[binary,pool]` | `>=3.2,<4` | Driver PostgreSQL (psycopg 3) com binários e pool de conexões (`psycopg_pool.ConnectionPool`). Toda a persistência passa por aqui. |
 | `cryptography` | `>=50.0.1,<51` | Primitivas criptográficas; em particular `AESGCM` (AES-256-GCM) no envelope de software fora do Windows. A versão 50.0.1 inclui a correção do aviso `GHSA-g6cj-pr64-35w5`; faixa e lock são auditados a cada atualização. |
 | `waitress` | `>=3,<4` | Servidor WSGI de produção (multi-thread). Substitui o `wsgiref` single-thread do código legado. |
-| `Flask` | `>=3.0,<4` | Framework web: roteamento, blueprints, hooks de request, error handlers, contexto de template. |
+| `Flask` | `>=3.1,<4` | Framework web: roteamento, blueprints, hooks de request, error handlers, contexto de template. |
 | `pyotp` | `>=2.9,<3` | Geração e verificação de TOTP (RFC 6238) e provisioning URIs para o segundo fator (módulo `two_factor.py`). |
+| `Werkzeug` | `>=3.1.9,<4` | Camada HTTP do Flask com a correção de segurança no Windows. |
+| `itsdangerous` | `>=2.2,<3` | Autenticidade e validade da proposta de cadastro do segundo fator. |
+| `simplejpeg` | `>=1.10.1,<2` | Leitura e recodificação de fotos JPEG. Usa NumPy para os pixels. |
 | `qrcode` | `>=8,<9` | Renderização do QR code de provisionamento TOTP como SVG inline (sem depender de Pillow). |
 
 ### Componentes do ecossistema implícitos
@@ -54,7 +57,7 @@ parâmetros exatos abaixo.
 | **AES-256-GCM** | Envelope de software v2 (`data_protection_envelope.py`), usado fora do Windows | Nonce de 96 bits (`os.urandom(12)`); AAD = `context_label\|purpose\|scope` (vincula o blob ao contexto); chave de 32 bytes derivada por SHA-256 + HMAC; via `cryptography.hazmat...AESGCM`. |
 | Envelope v1 legado (XOR-keystream + HMAC-SHA256) | `data_protection_envelope.py` (`soft:v1`) | *Encrypt-then-MAC*; mantido **apenas para leitura** de blobs antigos; novas cifras sempre usam v2. |
 | **DPAPI (Windows)** | `data_protection.py` (`CryptProtectData`/`CryptUnprotectData` via `ctypes`) | Marcador `enc:v2:dpapi:<scope>:<base64>`; escopos `user`/`machine`; entropia = `SHA-256(context_label\|purpose\|APP_SECRET_KEY)`; padrão em `APP_ENCRYPT_DATA_AT_REST=true` no Windows. |
-| **TOTP (RFC 6238)** | `two_factor.py` via `pyotp` | 6 dígitos; segredo base32 de 32 caracteres; janela de tolerância ±1 passo (±30s). Códigos de backup: alfabeto sem caracteres ambíguos, novos códigos guardados como **PBKDF2-SHA256 com salt e 100.000 iterações** (leitura de SHA-256 legado), comparados em tempo constante. *(Obrigatório e integrado ao login para todos os papéis — rotas `/mfa/setup` e `/mfa`; segredo cifrado em repouso.)* |
+| **TOTP (RFC 6238)** | `two_factor.py` via `pyotp` | 6 dígitos; segredo base32 de 32 caracteres; somente o passo corrente de 30 segundos, consumido uma vez. Códigos de backup: alfabeto sem caracteres ambíguos, novos códigos guardados como **PBKDF2-SHA256 com salt e 100.000 iterações** (leitura de SHA-256 legado), comparados em tempo constante. *(Obrigatório e integrado ao login para todos os papéis — rotas `/mfa/setup` e `/mfa`; segredo cifrado em repouso.)* |
 
 ## 4. Decisões técnicas e tradeoffs
 

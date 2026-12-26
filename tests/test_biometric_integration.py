@@ -377,6 +377,39 @@ class RegistroDePresencaComLeitorMortoTests(unittest.TestCase):
             initialize_runtime=True,
         )
 
+    def test_enrollment_hides_provider_errors(self) -> None:
+        from unittest.mock import patch
+
+        with patch.object(self.patient_service.biometric_provider, "enroll", side_effect=ValueError("interno")):
+            self.assertRaisesRegex(
+                ValueError, "^Não foi possível cadastrar a biometria", self.patient_service.create_patient,
+                full_name="Paciente Teste", document_id="PRONT-BIO-2", birth_date="03/04/1975",
+                phone="31988887777", notes="", biometric_sample="teste",
+            )
+
+    def test_inconsistent_biometric_result_denies_attendance(self) -> None:
+        from unittest.mock import patch
+
+        service = self._attendance_service(MockBiometricProvider())
+        results = [
+            BiometricVerification(True, 0.9, "mock-token", device_available=False),
+            BiometricVerification(True, float("nan"), "mock-token"),
+            BiometricVerification(True, 0.9, "outro"),
+        ]
+        for result in results:
+            self._assert_refused(service, result)
+        self.assertEqual(service.count_records(), 0)
+        self.assertFalse(list(self.exports_dir.rglob("*.brec")))
+        with patch.object(service.biometric_provider, "verify", side_effect=ValueError("interno")):
+            self.assertRaisesRegex(BiometricDeviceUnavailableError, "indisponível", service.register_attendance,
+                                   patient_id=self.patient.id, biometric_sample="teste")
+
+    def _assert_refused(self, service, result) -> None:
+        from unittest.mock import patch
+
+        with patch.object(service.biometric_provider, "verify", return_value=result):
+            self.assertRaises(ValueError, service.register_attendance, patient_id=self.patient.id, biometric_sample="teste")
+
     def test_leitor_indisponivel_produz_erro_especifico(self) -> None:
         """Valida que falha de hardware levanta o erro dedicado, com orientação distinta.
 

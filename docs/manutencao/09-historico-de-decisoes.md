@@ -325,7 +325,7 @@ O contrato é validado **no boot**: faltando `enroll`, `verify` ou `provider_nam
 aplicação recusa subir com mensagem explícita — melhor que `AttributeError` no meio de
 um cadastro de paciente.
 
-Em `APP_ENV=production`, o mock é **recusado** salvo `APP_ALLOW_MOCK_BIOMETRICS=true`.
+Em `APP_ENV=production`, o servidor web **recusa** o simulador e a exceção de demonstração.
 
 ### Por que o guard de produção
 
@@ -344,9 +344,9 @@ variável explícita.
 
 | Guard | Padrão | Desvio exige |
 |---|---|---|
-| Cifra em repouso | ligada | `APP_ALLOW_PLAINTEXT_AT_REST=true` |
-| Biometria simulada | recusada em produção | `APP_ALLOW_MOCK_BIOMETRICS=true` |
-| Seeds de demonstração | recusados em produção | `APP_ALLOW_DEMO_SEED=true` |
+| Cifra em repouso | ligada | Recusada no servidor web em produção |
+| Biometria simulada | recusada em produção | Recusada no servidor web em produção |
+| Carga fictícia | somente em desenvolvimento ou teste | sem exceção para produção |
 | Rota `/setup` | desligada em produção | `APP_SETUP_ENABLED=true` |
 
 O padrão comum: **quem esquecer de configurar recebe o modo protegido.** O desvio existe

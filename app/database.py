@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import atexit
+import threading
 import hashlib
 import os
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.config import DATABASE_PATH, EXPORTS_DIR
+from app.config import APP_ENV, DATABASE_PATH, EXPORTS_DIR
 
 try:  # pragma: no cover - validado em ambiente com dependências instaladas.
     import psycopg
@@ -119,6 +121,7 @@ class ConnectionProxy:
         return None
 
 
+_POOL_LOCK = threading.Lock()
 _POOLS: dict[str, Any] = {}
 if ConnectionPool is not None:
     atexit.register(lambda: [pool.close() for pool in _POOLS.values()])
@@ -140,6 +143,10 @@ def get_connection(
     write_lock: bool = False,
 ) -> Iterator[ConnectionProxy]:
     """Obtém conexão PostgreSQL transacional."""
+    active = _operation.get()
+    if active is not None:
+        yield _shared_connection(active, database_path, write_lock)
+        return
     ensure_runtime_paths(database_path=database_path)
     target = _resolve_target(database_path)
     pool = _pool_for(target.url)
@@ -149,6 +156,40 @@ def get_connection(
             if write_lock:
                 raw_connection.execute("SELECT pg_advisory_xact_lock(907712810)")
             yield ConnectionProxy(raw_connection)
+
+
+_operation: ContextVar[tuple[Path, ConnectionProxy] | None] = ContextVar("operation", default=None)
+
+
+def _shared_connection(active: tuple[Path, ConnectionProxy], path: Path, write_lock: bool) -> ConnectionProxy:
+    target, connection = active
+    if target != path:
+        raise RuntimeError("Uma operação não pode alterar outra base.")
+    if write_lock:
+        connection.execute("SELECT pg_advisory_xact_lock(907712810)")
+    return connection
+
+
+def in_operation() -> bool:
+    return _operation.get() is not None
+
+
+@contextmanager
+def business_transaction(path: Path) -> Iterator[None]:
+    """Compartilha a transação entre os repositórios síncronos deste caso de uso."""
+    if in_operation():
+        raise RuntimeError("Transação de negócio já iniciada.")
+    with get_connection(path) as connection, _bind_operation(path, connection):
+        yield
+
+
+@contextmanager
+def _bind_operation(path: Path, connection: ConnectionProxy) -> Iterator[None]:
+    token = _operation.set((path, connection))
+    try:
+        yield
+    finally:
+        _operation.reset(token)
 
 
 def init_database(database_path: Path = DATABASE_PATH) -> None:
@@ -205,9 +246,68 @@ def drop_database_schema(database_path: Path) -> None:
 
 
 def vacuum_database(database_path: Path = DATABASE_PATH) -> None:
-    """Atualiza estatísticas do PostgreSQL após migrações locais."""
+    """Restringe as estatísticas às tabelas migradas no esquema desta aplicação."""
     with get_connection(database_path=database_path) as connection:
-        connection.execute("ANALYZE")
+        connection.execute("ANALYZE patients, attendance_records")
+
+
+def require_restricted_database(database_path: Path = DATABASE_PATH) -> str:
+    """Exige esquema migrado, conta limitada e identificação da chave já gravada."""
+    with get_connection(database_path) as connection:
+        row = connection.execute(
+            """
+            SELECT secret_fingerprint,
+                rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication
+                OR has_schema_privilege(current_schema(), 'CREATE')
+                OR has_database_privilege(current_database(), 'CREATE')
+                OR has_table_privilege('audit_logs', 'UPDATE,DELETE,TRUNCATE,TRIGGER')
+                OR has_table_privilege('audit_chain_state', 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                OR has_table_privilege('attendance_records', 'DELETE,TRUNCATE,TRIGGER')
+                OR has_column_privilege('attendance_records', 'patient_id', 'UPDATE')
+                OR has_column_privilege('attendance_records', 'status', 'UPDATE')
+                OR has_table_privilege('audit_runtime_state', 'INSERT,UPDATE,DELETE,TRUNCATE')
+                OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = pg_roles.oid)
+                AS excessive
+            FROM pg_roles CROSS JOIN audit_runtime_state
+            WHERE rolname = current_user AND id = 1
+            """
+        ).fetchone()
+        connection.execute("SELECT access_reference, reset_until, notice FROM users LIMIT 0")
+        connection.execute("SELECT last_totp_step FROM user_mfa LIMIT 0")
+    if not row or row["excessive"] or not row["secret_fingerprint"]:
+        raise RuntimeError("Verifique os privilégios da conta web e a preparação da base.")
+    return row["secret_fingerprint"]
+
+
+def validate_production_dsn(url: str) -> None:
+    """Exige validação da identidade do PostgreSQL na conexão instalada."""
+    if psycopg is None:
+        raise RuntimeError("Driver PostgreSQL ausente.")
+    try:
+        from psycopg.conninfo import conninfo_to_dict
+        options = conninfo_to_dict(url)
+    except psycopg.Error:
+        raise RuntimeError("Configuração de banco inválida.") from None
+    host = str(options.get("host") or "")
+    if options.get("sslmode") != "verify-full" or not host or host.startswith("/"):
+        raise RuntimeError("PostgreSQL em produção exige host e sslmode=verify-full.")
+    _validate_service_account(options)
+
+
+def _validate_service_account(options: dict[str, Any]) -> None:
+    allowed = {"host", "port", "user", "dbname", "sslmode", "sslcertmode", "gssencmode", "sslcert", "sslkey",
+               "sslrootcert", "ssl_min_protocol_version", "connect_timeout", "application_name"}
+    if set(options) - allowed or any(os.getenv(k) for k in ("PGPASSWORD", "PGPASSFILE", "PGSERVICE")):
+        raise RuntimeError("Use identidade de serviço por certificado sem senha estática.")
+    if str(options.get("user") or "").strip().lower() in {"", "postgres", "root", "admin"}:
+        raise RuntimeError("Defina uma conta dedicada para o PostgreSQL.")
+    if options.get("sslcertmode") != "require" or options.get("gssencmode") != "disable":
+        raise RuntimeError("O PostgreSQL exige certificado do cliente e transporte TLS explícito.")
+    if not all(str(options.get(key) or "").strip() for key in ("sslrootcert", "sslcert", "sslkey")):
+        raise RuntimeError("Forneça CA, certificado e chave do cliente PostgreSQL.")
+    minimum = options.get("ssl_min_protocol_version", os.getenv("PGSSLMINPROTOCOLVERSION", "TLSv1.2"))
+    if minimum not in ("TLSv1.2", "TLSv1.3"):
+        raise RuntimeError("A conexão PostgreSQL exige no mínimo TLS 1.2.")
 
 
 def _resolve_target(database_path: Path = DATABASE_PATH) -> DatabaseTarget:
@@ -217,11 +317,13 @@ def _resolve_target(database_path: Path = DATABASE_PATH) -> DatabaseTarget:
         )
     path = Path(database_path)
     test_url = os.getenv("APP_TEST_DATABASE_URL", "").strip()
-    if path != DATABASE_PATH and test_url:
+    if APP_ENV != "production" and path != DATABASE_PATH and test_url:
         return DatabaseTarget(url=test_url, schema=_schema_name_for_path(path))
     database_url = os.getenv("PRESENCA_DATABASE_URL", "").strip()
     if not database_url:
         raise RuntimeError("PRESENCA_DATABASE_URL não configurado para PostgreSQL.")
+    if APP_ENV == "production":
+        validate_production_dsn(database_url)
     return DatabaseTarget(url=database_url, schema="public")
 
 
@@ -231,16 +333,28 @@ def _schema_name_for_path(path: Path) -> str:
 
 
 def _pool_for(database_url: str) -> Any:
+    with _POOL_LOCK:
+        return _open_or_reuse_pool(database_url)
+
+
+def _open_or_reuse_pool(database_url: str) -> Any:
     pool = _POOLS.get(database_url)
     if pool is not None:
         return pool
     assert ConnectionPool is not None
     assert dict_row is not None
+    options: dict[str, Any] = {"row_factory": dict_row, "connect_timeout": 4}
+    if APP_ENV == "production":
+        # A autenticação é por certificado. Impede desafio de senha e fallback para pgpass.
+        options["require_auth"] = "none"
     pool = ConnectionPool(
         conninfo=database_url,
         min_size=0,
         max_size=POOL_MAX_SIZE,
-        kwargs={"row_factory": dict_row},
+        timeout=4,
+        max_waiting=16,
+        reconnect_timeout=5,
+        kwargs=options,
         open=True,
     )
     _POOLS[database_url] = pool
@@ -260,6 +374,8 @@ def _ensure_schema(target: DatabaseTarget) -> None:
 
 def _set_search_path(connection, schema_name: str) -> None:
     assert sql is not None
+    connection.execute("SET LOCAL lock_timeout = '3s'")
+    connection.execute("SET LOCAL statement_timeout = '10s'")
     connection.execute(
         sql.SQL("SET LOCAL search_path TO {}, public").format(sql.Identifier(schema_name))
     )
@@ -443,6 +559,7 @@ def _schema_statements() -> tuple[str, ...]:
         "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reauth_target_id INTEGER NOT NULL DEFAULT 0",
         # MFA: migração compatível com bancos existentes (tabela criada acima via
         # CREATE TABLE IF NOT EXISTS; estas colunas garantem schemas mais antigos).
+        "ALTER TABLE user_mfa ADD COLUMN IF NOT EXISTS last_totp_step BIGINT NOT NULL DEFAULT -1",
         "ALTER TABLE user_mfa ADD COLUMN IF NOT EXISTS secret_ciphertext TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE user_mfa ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE user_mfa ADD COLUMN IF NOT EXISTS enrolled_at TEXT NOT NULL DEFAULT ''",
@@ -479,7 +596,7 @@ def _schema_statements() -> tuple[str, ...]:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_setup_tokens_source_hash "
         "ON setup_tokens (source_hash)",
         # A-08: RBAC horizontal — unidades de atendimento para escopo de acesso.
-        # unit_id NULL em patients ou users significa acesso/pertencimento irrestrito (legado).
+        # Um usuário não administrador sem unidade só vê pacientes sem unidade.
         """
         CREATE TABLE IF NOT EXISTS units (
             id INTEGER PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY,
@@ -489,6 +606,25 @@ def _schema_statements() -> tuple[str, ...]:
         )
         """,
         "ALTER TABLE patients ADD COLUMN IF NOT EXISTS unit_id INTEGER REFERENCES units(id)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS notice TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS notice_at TIMESTAMPTZ",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_until TIMESTAMPTZ",
+        "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_hash TEXT NOT NULL DEFAULT ''",
+        """
+        CREATE TABLE IF NOT EXISTS photo_usage (
+            actor INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            used_on DATE NOT NULL, quantity INTEGER NOT NULL, total INTEGER NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS pending_approvals (
+            operation TEXT NOT NULL, target INTEGER NOT NULL,
+            actor INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            revision TEXT NOT NULL, expires TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (operation, target)
+        )
+        """,
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS access_reference TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS unit_id INTEGER REFERENCES units(id)",
         "CREATE INDEX IF NOT EXISTS idx_patients_unit_id ON patients(unit_id)",
         "CREATE INDEX IF NOT EXISTS idx_users_unit_id ON users(unit_id)",
@@ -531,19 +667,23 @@ def _ensure_runtime_rows(connection: ConnectionProxy) -> None:
 
 
 def _ensure_audit_triggers(connection: ConnectionProxy) -> None:
+    schema = connection.execute("SELECT current_schema() AS name").fetchone()["name"]
+    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
+        raise RuntimeError("Esquema de auditoria inválido.")
     connection.execute(
-        """
+        f"""
         CREATE OR REPLACE FUNCTION increment_audit_chain_revision()
         RETURNS trigger AS $$
         BEGIN
-            UPDATE audit_chain_state
+            UPDATE "{schema}".audit_chain_state
             SET revision = revision + 1
             WHERE id = 1;
             RETURN COALESCE(NEW, OLD);
         END;
-        $$ LANGUAGE plpgsql
+        $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
         """
     )
+    connection.execute("REVOKE ALL ON FUNCTION increment_audit_chain_revision() FROM PUBLIC")
     for event in ("insert", "update", "delete"):
         trigger_name = f"trg_audit_logs_revision_{event}"
         connection.execute(f"DROP TRIGGER IF EXISTS {trigger_name} ON audit_logs")

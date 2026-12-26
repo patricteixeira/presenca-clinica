@@ -30,7 +30,7 @@ __all__ = [
     "get_request_id",
 ]
 
-LOGGER_NAMESPACE = "biometria"
+LOGGER_NAMESPACE = "presenca_clinica"
 APP_LOGGER_NAME = "presenca_clinica.app"
 ACCESS_LOGGER_NAME = "presenca_clinica.access"
 
@@ -40,12 +40,8 @@ _HANDLER_TAG = "_presenca_clinica_managed_handler"
 
 _request_id_var: ContextVar[str] = ContextVar("presenca_clinica_request_id", default="")
 
-# Atributos padrão de um LogRecord; tudo que estiver fora disso é tratado como
-# campo "extra" e anexado ao JSON. Capturamos dinamicamente para resistir a
-# mudanças entre versões do Python.
-_STANDARD_RECORD_ATTRS = frozenset(
-    vars(logging.LogRecord("", 0, "", 0, "", (), None)).keys()
-) | {"message", "asctime", "taskName", "request_id"}
+_ACCESS_FIELDS = frozenset({"permissions", "outcome",
+                            "http_method", "path", "http_status", "duration_ms", "source_hash", "actor_user_id"})
 
 
 def new_request_id() -> str:
@@ -77,11 +73,9 @@ class JsonLogFormatter(logging.Formatter):
         request_id = getattr(record, "request_id", "") or get_request_id()
         if request_id:
             payload["request_id"] = request_id
-        for key, value in record.__dict__.items():
-            if key not in _STANDARD_RECORD_ATTRS:
-                payload[key] = value
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+        payload.update({key: record.__dict__[key] for key in _ACCESS_FIELDS.intersection(record.__dict__)})
+        if record.exc_info and record.exc_info[0]:
+            payload["exception"] = record.exc_info[0].__name__
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
@@ -91,7 +85,7 @@ def _remove_managed_handlers(logger: logging.Logger) -> None:
 
 
 def configure_logging(*, app_env: str, enable_access_logs: bool) -> None:
-    """Configura o logger ``biometria`` (JSON em produção, legível fora dela).
+    """Configura o logger ``presenca_clinica`` (JSON em produção, legível fora dela).
 
     Idempotente: chamadas repetidas substituem o handler gerenciado em vez de
     acumular duplicatas. O access log só sobe a INFO quando habilitado.
@@ -114,4 +108,4 @@ def configure_logging(*, app_env: str, enable_access_logs: bool) -> None:
     logger.propagate = False
 
     access_logger = logging.getLogger(ACCESS_LOGGER_NAME)
-    access_logger.setLevel(logging.INFO if enable_access_logs else logging.WARNING)
+    access_logger.setLevel(logging.INFO if enable_access_logs or app_env == "production" else logging.WARNING)

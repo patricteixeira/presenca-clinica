@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -13,19 +12,19 @@ from app.services.attendance_service import AttendanceService
 from app.services.patient_service import PatientService
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class FrequencySheetAttendanceRow:
     sequence: int
     date: str
     entry_time: str
-    entry_digital_signature_value: str
+    entry_record_id: str
     exit_time: str
-    exit_digital_signature_value: str
+    exit_record_id: str
     procedure: str
     observation: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class FrequencySheetData:
     patient: Patient
     date_time: str
@@ -49,8 +48,8 @@ class FrequencySheetService:
         self.patient_service = patient_service
         self.attendance_service = attendance_service
 
-    def build_for_patient(self, patient_id: int) -> FrequencySheetData:
-        patient = self.patient_service.get_patient(patient_id)
+    def build_for_patient(self, patient_id: int, *, viewer_unit_id: int | None = None) -> FrequencySheetData:
+        patient = self.patient_service.get_patient(patient_id, purpose="sheet", viewer_unit_id=viewer_unit_id)
         if patient is None:
             raise ValueError("Paciente não encontrado.")
 
@@ -63,11 +62,9 @@ class FrequencySheetService:
             for procedure in patient.procedures
         )
         procedure_for_rows = "; ".join(procedure_names)
-        digital_signature_value = self._digital_signature_value(patient)
         attendance_rows = self._attendance_rows(
             records=records,
             procedure=procedure_for_rows,
-            digital_signature_value=digital_signature_value,
         )
 
         return FrequencySheetData(
@@ -108,7 +105,6 @@ class FrequencySheetService:
         *,
         records: list[AttendanceRecord],
         procedure: str,
-        digital_signature_value: str,
     ) -> tuple[FrequencySheetAttendanceRow, ...]:
         used_exit_keys: set[tuple[str, int]] = set()
         paired_records: list[tuple[AttendanceRecord | None, AttendanceRecord | None]] = []
@@ -139,7 +135,6 @@ class FrequencySheetService:
                 entry_record=entry_record,
                 exit_record=exit_record,
                 procedure=procedure,
-                digital_signature_value=digital_signature_value,
             )
             for index, (entry_record, exit_record) in enumerate(paired_records, start=1)
         )
@@ -178,7 +173,6 @@ class FrequencySheetService:
         entry_record: AttendanceRecord | None,
         exit_record: AttendanceRecord | None,
         procedure: str,
-        digital_signature_value: str,
     ) -> FrequencySheetAttendanceRow:
         reference_record = entry_record or exit_record
         return FrequencySheetAttendanceRow(
@@ -189,11 +183,11 @@ class FrequencySheetService:
             entry_time=self._time_from_timestamp(entry_record.check_in_at)
             if entry_record
             else "",
-            entry_digital_signature_value=digital_signature_value if entry_record else "",
+            entry_record_id=str(entry_record.id) if entry_record and entry_record.id else "",
             exit_time=self._time_from_timestamp(exit_record.check_in_at)
             if exit_record
             else "",
-            exit_digital_signature_value=digital_signature_value if exit_record else "",
+            exit_record_id=str(exit_record.id) if exit_record and exit_record.id else "",
             procedure=procedure,
             observation=self._combined_observation(entry_record, exit_record),
         )
@@ -230,13 +224,6 @@ class FrequencySheetService:
             if record is not None and record.notes
         )
         return " / ".join(dict.fromkeys(notes))
-
-    @staticmethod
-    def _digital_signature_value(patient: Patient) -> str:
-        if not patient.biometric_template:
-            return ""
-        digest = hashlib.sha256(patient.biometric_template.encode("utf-8")).hexdigest()
-        return str(int(digest[:16], 16)).zfill(12)[:12]
 
     @staticmethod
     def _time_from_timestamp(value: str) -> str:

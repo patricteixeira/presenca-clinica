@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 from app.config import APP_TITLE, EXPORTS_DIR
@@ -41,6 +43,8 @@ class AttendanceReceiptArchive:
         """Grava o comprovante criptografado na pasta de exportacao separada por dia."""
 
         day_folder = self.exports_dir / self._day_folder_name(check_in_at)
+        if day_folder.resolve().parent != self.exports_dir.resolve():
+            raise ValueError("Diretório de comprovantes inválido.")
         day_folder.mkdir(parents=True, exist_ok=True)
         file_name = f"presenca_{record_id:08d}.brec"
         file_path = day_folder / file_name
@@ -56,8 +60,28 @@ class AttendanceReceiptArchive:
             content.encode("utf-8"),
             purpose="receipt.content",
         )
-        file_path.write_bytes(encrypted_payload)
+        descriptor = os.open(file_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            self._write(descriptor, encrypted_payload)
+        except BaseException:
+            file_path.unlink(missing_ok=True)
+            raise
         return file_path
+
+    @staticmethod
+    def _write(descriptor: int, data: bytes) -> None:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+
+    @staticmethod
+    def _read(path: Path) -> bytes:
+        with path.open("rb") as stream:
+            payload = stream.read(262145)
+        if len(payload) > 262144:
+            raise ReceiptNotFoundError("Comprovante acima do limite permitido.")
+        return payload
 
     def to_stored_receipt_path(self, file_path: Path) -> str:
         """Converte o valor atual para stored comprovante caminho."""
@@ -78,7 +102,7 @@ class AttendanceReceiptArchive:
             raise ReceiptNotFoundError("Comprovante não encontrado.")
         if not path.is_file():
             raise ReceiptNotFoundError("Comprovante não encontrado.")
-        payload = path.read_bytes()
+        payload = self._read(path)
         try:
             decrypted = self.data_protector.decrypt_file_payload(
                 payload,
@@ -89,6 +113,13 @@ class AttendanceReceiptArchive:
             raise ReceiptNotFoundError(
                 "Comprovante indisponivel para leitura segura."
             ) from error
+
+    def read_for_record(self, stored: str, record_id: int | None) -> str:
+        """Recusa um arquivo íntegro que pertença a outro registro."""
+        content = self.read_receipt(stored)
+        if not record_id or content.splitlines()[3:4] != [f"Registro: {record_id}"]:
+            raise ReceiptNotFoundError("Vínculo do comprovante não confirmado.")
+        return content
 
     def resolve_receipt_path(self, stored_value: str | None) -> Path | None:
         """Resolve comprovante caminho."""
@@ -137,16 +168,25 @@ class AttendanceReceiptArchive:
         source_path = self._legacy_source_path(current_path, resolved_current_path)
         if not source_path.is_file():
             return self.to_stored_receipt_path(resolved_current_path)
-        payload = source_path.read_bytes()
+        payload = self._read(source_path)
         normalized_payload = self.data_protector.normalize_encrypted_file_payload(
             payload,
             purpose="receipt.content",
         )
         encrypted_path = resolved_current_path.with_suffix(".brec")
         encrypted_path.parent.mkdir(parents=True, exist_ok=True)
-        encrypted_path.write_bytes(normalized_payload)
+        self._replace_file(encrypted_path, normalized_payload)
         self._unlink_if_safe(source_path, encrypted_path)
         return self.to_stored_receipt_path(encrypted_path)
+
+    def _replace_file(self, path: Path, payload: bytes) -> None:
+        descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".migracao-")
+        temporary = Path(name)
+        try:
+            self._write(descriptor, payload)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def _legacy_source_path(self, current_path: Path, resolved_path: Path) -> Path:
         if current_path.exists():
@@ -170,10 +210,7 @@ class AttendanceReceiptArchive:
     @staticmethod
     def _day_folder_name(check_in_at: str) -> str:
         """Monta o nome da pasta diária."""
-        try:
-            return _parse_timestamp(check_in_at).astimezone().strftime("%Y-%m-%d")
-        except ValueError:
-            return check_in_at.split("T", 1)[0].split(" ", 1)[0]
+        return _parse_timestamp(check_in_at).astimezone().strftime("%Y-%m-%d")
 
     @staticmethod
     def build_receipt_content(
@@ -190,7 +227,7 @@ class AttendanceReceiptArchive:
         display_check_in_at = format_datetime_pt_br(check_in_at)
         return "\n".join(
             [
-                "SISTEMA DE REGISTRO DE PRESENÇA COM ASSINATURA DIGITAL",
+                "COMPROVANTE DE PRESENÇA",
                 APP_TITLE,
                 "",
                 f"Registro: {record_id}",

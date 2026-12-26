@@ -1,0 +1,21 @@
+[Unit]
+Description=Cópia coordenada de presença e comprovantes
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/presenca/exports /srv/copias-presenca
+
+[Service]
+Type=oneshot
+User=presenca-backup
+Group=presenca-backup
+WorkingDirectory=/opt/presenca
+EnvironmentFile=/etc/presenca/backup.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/presenca/.venv/bin/python -m scripts.recovery_set backup /srv/copias-presenca --volume /srv/presenca/exports
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/copias-presenca
+TimeoutStartSec=1h

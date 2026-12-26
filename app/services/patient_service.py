@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import base64
 import binascii
 from pathlib import Path
+
+import simplejpeg
 
 from app.config import (
     APP_ALLOW_MOCK_BIOMETRICS,
@@ -23,13 +26,14 @@ from app.config import (
     MAX_PATIENT_PHOTO_BYTES,
     MAX_PHONE_LENGTH,
 )
-from app.database import DatabaseError
+from app.database import business_transaction
 from app.formatting import normalize_birth_date_input
-from app.models import Patient, RadiotherapyProcedure
+from app.models import AttendanceCandidate, Patient, PatientSummary, RadiotherapyProcedure
 from app.services.attendance_receipts import AttendanceReceiptArchive
 from app.services.attendance_repository import AttendanceRepository
 from app.services.biometric import (
     BiometricProvider,
+    BiometricTemplate,
     ensure_biometric_provider_allowed,
     resolve_biometric_provider,
 )
@@ -104,7 +108,7 @@ class PatientService:
     ) -> tuple[list[Patient], int]:
         """Retorna uma página de pacientes.
 
-        A-08: viewer_unit_id!=None restringe a resultados da unidade informada ou sem unidade.
+        A-08: viewer_unit_id!=None restringe a resultados apenas da unidade informada.
         """
         safe_limit = max(1, min(limit, MAX_PAGE_SIZE))
         safe_offset = max(0, offset)
@@ -112,6 +116,22 @@ class PatientService:
             search=search,
             limit=safe_limit,
             offset=safe_offset,
+            viewer_unit_id=viewer_unit_id,
+        )
+
+    def page_patient_summaries(
+        self,
+        search: str = "",
+        *,
+        limit: int = DEFAULT_PAGE_SIZE,
+        offset: int = 0,
+        viewer_unit_id: int | None = None,
+    ) -> tuple[list[PatientSummary], int]:
+        """Página mínima para a interface e a API."""
+        return self.repository.page_patient_summaries(
+            search=search,
+            limit=max(1, min(limit, MAX_PAGE_SIZE)),
+            offset=max(0, offset),
             viewer_unit_id=viewer_unit_id,
         )
 
@@ -123,13 +143,28 @@ class PatientService:
         """Conta os pacientes que já possuem biometria cadastrada."""
         return self.repository.count_patients_with_biometrics(viewer_unit_id=viewer_unit_id)
 
-    def list_patients_with_biometrics(self, *, viewer_unit_id: int | None = None) -> list[Patient]:
-        """Lista apenas os pacientes que já possuem biometria cadastrada."""
-        return self.repository.list_patients_with_biometrics(viewer_unit_id=viewer_unit_id)
+    def _enroll_biometrics(self, sample: str) -> str:
+        """Nunca repassa mensagens internas do leitor ao formulário."""
+        message = "Não foi possível cadastrar a biometria. Confira a amostra e o leitor."
+        try:
+            model = self.biometric_provider.enroll(sample)
+        except Exception:
+            raise ValueError(message) from None
+        if not isinstance(model, BiometricTemplate) or model.provider != self.biometric_provider.provider_name:
+            raise ValueError(message)
+        if not isinstance(model.digest, str) or not model.digest.strip():
+            raise ValueError(message)
+        return model.to_json()
 
-    def get_patient(self, patient_id: int) -> Patient | None:
+    def get_attendance_candidate(
+        self, patient_id: int, *, viewer_unit_id: int | None = None,
+    ) -> AttendanceCandidate | None:
+        """Obtém apenas o paciente apto que a recepção escolheu."""
+        return self.repository.get_attendance_candidate(patient_id, viewer_unit_id=viewer_unit_id)
+
+    def get_patient(self, patient_id: int, *, purpose: str = "full", viewer_unit_id: int | None = None) -> Patient | None:
         """Obtém o paciente."""
-        return self.repository.get_patient(patient_id)
+        return self.repository.get_patient(patient_id, purpose=purpose, viewer_unit_id=viewer_unit_id)
 
     def list_radiotherapy_procedures(self) -> list[RadiotherapyProcedure]:
         """Lista os procedimentos de radioterapia disponíveis para vínculo."""
@@ -222,6 +257,7 @@ class PatientService:
         apac_validity: str | None = None,
         unit_id: int | None = None,
         preserve_unit: bool = False,
+        viewer_unit_id: int | None = None,
     ) -> Patient:
         """Atualiza um registro de paciente e só recadastra a biometria quando há nova amostra.
 
@@ -232,7 +268,7 @@ class PatientService:
         # A-01: lê o estado atual (para preencher campos opcionais a partir do que existe no
         # banco) e segura o lock cooperativo enquanto monta o write_data + faz o UPDATE,
         # evitando que uma remoção concorrente reintroduza PII via update fora do staging.
-        with self.repository.patient_operation_lock(patient_id):
+        with self.repository.patient_operation_lock(patient_id, viewer_unit_id=viewer_unit_id):
             current = self.get_patient(patient_id)
             if current is None:
                 raise ValueError("Paciente não encontrado.")
@@ -279,27 +315,45 @@ class PatientService:
             )
             return self.repository.update_patient(patient_id, patient_input)
 
-    def remove_patient_from_system(self, patient_id: int) -> Patient:
+    def _ensure_approved_revision(self, patient_id: int, revision: str | None) -> None:
+        if revision is None:
+            return
+        current = self.repository.get_patient(patient_id, purpose="scope")
+        if current is None or current.updated_at != revision:
+            raise PermissionError
+
+    def remove_patient_from_system(
+        self, patient_id: int, *, viewer_unit_id: int | None = None, approved_revision: str | None = None,
+        on_removed: Callable[[int], None] | None = None,
+    ) -> Patient:
         """Remove o paciente do fluxo operacional por anonimização, mantendo auditoria e integridade histórica."""
 
         # A-01: segura o lock do paciente para que listing + staging + anonimização
         # aconteçam em fila única. Sem o lock, uma presença concorrente cria registro
         # entre o list e a anonimização, gerando recibo fora do staging.
-        with self.repository.patient_operation_lock(patient_id):
-            records = self.attendance_repository.list_patient_records(
-                patient_id=patient_id,
-                limit=None,
-            )
-            staged_receipts = self._stage_receipts_for_removal(records)
-            try:
-                removed = self.repository.anonymize_patient(patient_id)
-                self.attendance_repository.anonymize_patient_history(patient_id)
-            except (OSError, RuntimeError, ValueError, DatabaseError):
-                self._restore_staged_receipts(staged_receipts)
-                raise
+        staged: list[tuple[Path, Path]] = []
+        lock = self.repository.patient_operation_lock(patient_id, viewer_unit_id=viewer_unit_id)
+        with business_transaction(self.database_path), lock:
+            self._ensure_approved_revision(patient_id, approved_revision)
+            records = self.attendance_repository.list_patient_records(patient_id=patient_id, limit=None)
+            removed = self._anonymize(patient_id, records, staged, on_removed)
+        self._delete_staged_receipts(staged)
+        return removed
 
-            self._delete_staged_receipts(staged_receipts)
-            return removed
+    def _anonymize(self, patient_id, records, staged, on_removed) -> Patient:
+        try:
+            self._stage_receipts_for_removal(records, staged)
+            return self._remove_history(patient_id, on_removed)
+        except BaseException:
+            self._restore_staged_receipts(staged)
+            raise
+
+    def _remove_history(self, patient_id: int, on_removed) -> Patient:
+        removed = self.repository.anonymize_patient(patient_id)
+        self.attendance_repository.anonymize_patient_history(patient_id)
+        if on_removed:
+            on_removed(patient_id)
+        return removed
 
     def _build_patient_write_data(
         self,
@@ -390,7 +444,7 @@ class PatientService:
 
         biometric_template = current_biometric_template
         if cleaned_biometric:
-            biometric_template = self.biometric_provider.enroll(cleaned_biometric).to_json()
+            biometric_template = self._enroll_biometrics(cleaned_biometric)
 
         stored_photo = cleaned_photo or current_photo_data
 
@@ -471,10 +525,24 @@ class PatientService:
             raise ValueError("A foto do paciente está inválida.") from error
         if len(payload) > MAX_PATIENT_PHOTO_BYTES:
             raise ValueError("A foto do paciente excede o limite permitido.")
-        if not payload.startswith(b"\xff\xd8") or not payload.endswith(b"\xff\xd9"):
-            raise ValueError("A foto do paciente deve estar em JPEG.")
-        normalized = base64.b64encode(payload).decode("ascii")
-        return prefix + normalized
+        try:
+            jpeg = PatientService._clean_jpeg(payload)
+        except (OSError, ValueError, OverflowError, RuntimeError) as error:
+            raise ValueError("A foto do paciente deve ser um JPEG válido de até 1024 × 1024 pixels.") from error
+        if len(jpeg) > MAX_PATIENT_PHOTO_BYTES:
+            raise ValueError("A foto do paciente excede o limite permitido.")
+        return prefix + base64.b64encode(jpeg).decode("ascii")
+
+    @staticmethod
+    def _clean_jpeg(payload: bytes) -> bytes:
+        """Decodifica apenas JPEG limitado e descarta metadados da captura."""
+        if not payload.startswith(b"\xff\xd8") or payload.find(b"\xff\xd9") != len(payload) - 2:
+            raise ValueError("JPEG incompleto ou com dados adicionais.")
+        height, width, _, _ = simplejpeg.decode_jpeg_header(payload, strict=True)
+        if not (1 <= height <= 1024 and 1 <= width <= 1024):
+            raise ValueError("Dimensões inválidas.")
+        pixels = simplejpeg.decode_jpeg(payload, colorspace="RGB", strict=True)
+        return simplejpeg.encode_jpeg(pixels, quality=85, colorspace="RGB")
 
     @staticmethod
     def _normalize_full_name(full_name: str) -> str:
@@ -519,20 +587,20 @@ class PatientService:
         if len(biometric_sample) > MAX_BIOMETRIC_SAMPLE_LENGTH:
             raise ValueError("A amostra biométrica excede o limite permitido.")
 
-    def _stage_receipts_for_removal(self, records) -> list[tuple[Path, Path]]:
-        """Move comprovantes para um nome temporário antes de confirmar a anonimização no banco."""
-
-        staged: list[tuple[Path, Path]] = []
+    def _stage_receipts_for_removal(self, records, staged: list[tuple[Path, Path]]) -> None:
+        """Registra cada deslocamento para permitir compensação inclusive no meio do lote."""
         for record in records:
-            if not record.exported_file:
-                continue
-            file_path = self.receipt_archive.resolve_receipt_path(record.exported_file)
-            if file_path is None or not file_path.is_file():
-                continue
-            temp_path = file_path.with_suffix(file_path.suffix + ".pending-delete")
-            file_path.replace(temp_path)
-            staged.append((file_path, temp_path))
-        return staged
+            self._stage_receipt(record.exported_file, staged)
+
+    def _stage_receipt(self, stored: str, staged: list[tuple[Path, Path]]) -> None:
+        path = self.receipt_archive.resolve_receipt_path(stored)
+        if path is None or not path.is_file():
+            return
+        pending = path.with_suffix(path.suffix + ".pending-delete")
+        if pending.exists() or pending.is_symlink():
+            raise FileExistsError("Há comprovantes aguardando conferência.")
+        path.rename(pending)
+        staged.append((path, pending))
 
     @staticmethod
     def _restore_staged_receipts(staged_receipts: list[tuple[Path, Path]]) -> None:

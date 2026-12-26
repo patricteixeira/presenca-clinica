@@ -7,10 +7,16 @@ integração usam PostgreSQL. Cada caso recebe um schema temporário dentro
 do banco de teste. Os casos específicos de DPAPI exigem Windows.
 
 ```powershell
-python -m pip install -r requirements.txt -r requirements-dev.txt
+python -m pip install --require-hashes --only-binary=:all: -r requirements-hashes.lock
+python -m pip install -r requirements-dev.txt
 $env:APP_TEST_DATABASE_URL = "postgresql://usuario:senha@localhost:5432/presenca_clinica_test"
 python -m pytest -q tests
 ```
+
+Para reproduzir o inventário, use os pinos acima com Python 3.14 x86-64.
+Em ambiente efêmero, injete uma `APP_SECRET_KEY` aleatória de teste.
+Consulte o [relatório das 48 salvaguardas](revisao-cis-v8.md) para os
+testes de concessões, recuperação e rotinas de operação.
 
 ## Regressões de identidade e isolamento
 
@@ -30,6 +36,7 @@ python -m flake8 . --count --max-complexity=10 --max-line-length=127 --statistic
 python -m pyright --pythonplatform Linux app
 python -m pyright --pythonplatform Windows app
 python -m compileall app tests scripts -q
+node --test tests/session-cleanup.test.mjs tests/patient-photo.test.mjs
 python -m pytest -q
 ```
 

@@ -26,6 +26,11 @@ Características operacionais:
   auditoria, comprovantes, remoção de paciente).
 - **Trilha de auditoria** com hash encadeado, para detectar alterações na sequência de eventos.
 
+Na recepção, a busca utiliza a paginação de Pacientes. A seleção por ID
+confere unidade e situação no PostgreSQL antes de abrir os identificadores
+da pessoa escolhida. O registro continua validando a biometria sob bloqueio
+do paciente. Veja o [contrato do atendimento](fluxo-recepcao.md).
+
 ## 2. História da camada web (contexto importante)
 
 A camada web foi originalmente escrita à mão em Python puro: servidor `wsgiref`,
@@ -48,6 +53,7 @@ instância de `PresencaClinicaWebApp`, o adaptador WSGI da aplicação.
 |--------|----------|------------------|
 | Entrypoint / ciclo de vida WSGI | `main.py` → `app/web.py` | Sobe o servidor Waitress, valida ambiente, inicializa runtime, delega WSGI ao Flask |
 | App factory Flask | `app/factory.py` | `before_request`/`after_request`, error handlers, `context_processor`, registro de blueprints |
+| Controles HTTP compartilhados | `app/blueprints/access.py` e `app/web_render.py` | Permissão, CSRF e reautenticação das operações e da administração. Respostas e redirecionamentos comuns. |
 | Blueprints (rotas) | `app/blueprints/{public,auth,mfa,operations,admin}.py` | Todas as rotas HTTP, em Jinja puro |
 | Templates | `app/templates/**` | `layout.html`, `_macros.html`, páginas e `error.html` |
 | Helpers web | `app/web_security.py`, `app/web_support.py`, `app/web_render.py`, `app/web_common.py`, `app/web_view_styles.py` | Segurança de requisição, serialização/máscaras, builders de resposta, constantes de rota, CSS |
@@ -148,7 +154,11 @@ com `SET LOCAL search_path`. O schema é criado por `init_database()` (idempoten
 `patients`, `attendance_records`, `radiotherapy_procedures`,
 `patient_radiotherapy_procedures`, `users`, `sessions`, `audit_logs`,
 `audit_chain_state`, `audit_runtime_state`, `login_throttles`, `setup_tokens`, `units`,
-`user_mfa`. O reset administrativo de MFA é `POST /users/reset-mfa`.
+`user_mfa`. O campo `last_totp_step` impede a reutilização do mesmo passo
+de 30 segundos. O reset administrativo em `POST /users/reset-mfa` revoga
+as sessões do titular na mesma transação. A confirmação do segundo fator e a
+reautenticação renovam o cookie de sessão e o token CSRF. Com
+`APP_FORCE_COOKIE_SECURE=true`, os cookies têm prefixo `__Host-`.
 
 Triggers PL/pgSQL (`increment_audit_chain_revision`) incrementam uma revisão a cada
 INSERT/UPDATE/DELETE em `audit_logs`, dando suporte à detecção de adulteração.
@@ -239,7 +249,7 @@ Três papéis com conjuntos de permissões fixos:
 
 **Controle horizontal por unidade (A-08):** `can_access_patient(user, patient_unit_id)`
 — admin tem visão global; recepção/auditoria sem unidade veem somente pacientes
-sem unidade; com unidade veem a própria unidade e pacientes sem unidade.
+sem unidade; com unidade veem apenas a própria unidade.
 
 ### 6.2 Sessão e CSRF
 
@@ -281,8 +291,7 @@ A cifra fica **ligada por padrão em todas as plataformas**
 `APP_ENCRYPTION_BACKEND` (`auto` | `dpapi` | `software`). A **escrita** usa o
 backend ativo; a **leitura** decide pelo marcador gravado no próprio valor —
 trocar de backend não quebra o acervo, e os migradores de boot recifram tudo
-para o backend ativo (`normalize_*`). Desligar a cifra em produção exige
-`APP_ALLOW_PLAINTEXT_AT_REST=true` explícito (guard no construtor).
+para o backend ativo (`normalize_*`). Em produção o servidor web exige a cifra ativa e recusa a exceção de texto em claro.
 
 - **Backend `dpapi`** (Windows): texto cifrado tem marcador
   `enc:v2:dpapi:<scope>:<base64>`. Entropia derivada de
@@ -386,7 +395,7 @@ na rota.
   produção multi-instância, considerar limitador externo.
 - **Biometria simulada**: `MockBiometricProvider`. Hardware real = subclasse de
   `BiometricProvider` injetada no `PatientService`. Em produção, há guard que recusa
-  subir com o mock (override consciente via `APP_ALLOW_MOCK_BIOMETRICS`).
+  subir com o mock ou com `APP_ALLOW_MOCK_BIOMETRICS=true`.
 - **Recuperação de MFA**: o segundo fator (TOTP) é obrigatório e integrado ao login.
   A recuperação em caso de perda do dispositivo + códigos de backup é um **ato
   administrativo** — `POST /users/reset-mfa` (admin + reauth) zera o `user_mfa` e força

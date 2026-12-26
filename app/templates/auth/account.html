@@ -1,0 +1,27 @@
+{% extends "layout.html" %}
+{% block page_title %}Minha conta{% endblock %}
+{% block content %}
+<section class="panel-grid narrow-left auth-layout">
+  <article class="panel solo">
+    <h1>Alterar senha</h1>
+    <p>Use de 12 a 128 caracteres. Após a troca, você precisará entrar de novo.</p>
+    <form class="stack" method="post" action="/account/password">
+      <input type="hidden" name="csrf_token" value="{{ auth_session.session.csrf_token }}">
+      <label>Senha atual<input type="password" name="current_password" required autocomplete="current-password"></label>
+      <label>Nova senha<input type="password" name="new_password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+      <label>Código do autenticador ou de recuperação<input name="code" required autocomplete="one-time-code" maxlength="40"></label>
+      <small>Se acabou de usar um código, aguarde o próximo.</small>
+      <button type="submit">Alterar senha e sair</button>
+    </form>
+  </article>
+  <article class="panel accent">
+    <h2>Sessão atual</h2>
+    <p>{{ auth_session.user.username }} · Início em {{ auth_session.session.created_at }} (UTC)</p>
+    <p>Apenas uma sessão por conta fica ativa. Um novo acesso encerra a anterior.</p>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ auth_session.session.csrf_token }}">
+      <button class="ghost" type="submit">Encerrar sessão</button>
+    </form>
+  </article>
+</section>
+{% endblock %}

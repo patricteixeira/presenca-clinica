@@ -17,9 +17,8 @@ from app.services.biometric import MockBiometricProvider
 from app.services.data_protection import DataProtector
 from app.services.frequency_sheet_service import FrequencySheetService
 from app.services.patient_service import PatientService
+from tests.photo_helpers import PHOTO_DATA_URL
 from tests.postgres_helpers import drop_test_schema, require_postgres_url
-
-PHOTO_DATA_URL = "data:image/jpeg;base64,/9j/2Q=="
 
 
 class ServiceFlowTests(unittest.TestCase):
@@ -89,6 +88,185 @@ class ServiceFlowTests(unittest.TestCase):
                 notes=notes,
             )
         )
+
+    def test_l3_remove_requires_approved_revision(self) -> None:
+        patient = self.patient_service.create_patient(full_name="Cadastro Teste", document_id="DOC123",
+                                                      birth_date="", phone="", notes="", biometric_sample="teste")
+        self.assertRaises(PermissionError, self.patient_service.remove_patient_from_system,
+                          patient.id, approved_revision="versão anterior")
+        self.assertTrue(self.patient_service.get_patient(patient.id).is_active)
+
+    def test_controls_retention_uses_separate_clocks(self) -> None:
+        from scripts.review_retention import review
+        report = review(self.database_path, 30, receipts_days=90, events_days=365)
+        self.assertLess(report["cortes_utc"]["eventos"], report["cortes_utc"]["comprovantes"])
+        self.assertLess(report["cortes_utc"]["comprovantes"], report["antes_de_utc"])
+        self.assertRaises(ValueError, review, self.database_path, 30, receipts_days=0)
+        self.assertRaises(ValueError, review, self.database_path, 30, events_days=True)
+
+    def test_l3_retention_reports_only_counts(self) -> None:
+        from scripts.review_retention import review
+        from app.database import get_connection
+        person = self.patient_service.create_patient(full_name="Conta Fictícia", document_id="PR-596",
+                                                     birth_date="", phone="", notes="", biometric_sample="teste")
+        with get_connection(self.database_path) as db:
+            db.execute("UPDATE patients SET created_at = %s, updated_at = %s WHERE id = %s",
+                       ("2000-01-01T00:00:00Z", "2000-01-01T00:00:00Z", person.id))
+        for invalid in (False, 0, -1, 36501, "30"):
+            self.assertRaises(ValueError, review, self.database_path, invalid)
+        first = review(self.database_path, 30)
+        self.assertEqual(first["cadastros"], 1)
+        self.assertEqual(set(first), {"antes_de_utc", "cadastros", "presencas", "comprovantes", "eventos"})
+        self.attendance_service.register_attendance(patient_id=person.id, biometric_sample="teste")
+        self.assertEqual(review(self.database_path, 30)["cadastros"], 0)
+        self.assertEqual(self.attendance_service.count_records(), 1)
+        self.assertTrue(self.patient_service.get_patient(person.id).is_active)
+
+    def _l12_patient(self):
+        return self.patient_service.create_patient(full_name="Pessoa Teste", document_id="PR-123",
+                                                   birth_date="", phone="", notes="", biometric_sample="teste")
+
+    def test_l12_confirmation_single_connection(self):
+        from app import database
+        patient = self._l12_patient()
+        with patch.object(database, "_pool_for", wraps=database._pool_for) as calls:
+            self.attendance_service.register_attendance(patient_id=patient.id, biometric_sample="teste")
+        self.assertEqual(calls.call_count, 1)
+
+    def test_cis_backup_excludes_concurrent_receipt_writes(self):
+        from app.database import get_connection
+        patient = self._l12_patient()
+        service = self.attendance_service
+
+        def verify_lock(_record_id):
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(1) as pool:
+                self.assertFalse(pool.submit(try_backup).result(timeout=5))
+
+        def try_backup():
+            with get_connection(self.database_path) as db:
+                return db.execute("SELECT pg_try_advisory_xact_lock(842130, 1) AS locked").fetchone()["locked"]
+
+        service.register_attendance(patient_id=patient.id, biometric_sample="teste", on_recorded=verify_lock)
+        self.assertTrue(try_backup())
+        self.patient_service.remove_patient_from_system(patient.id, on_removed=verify_lock)
+        self.assertTrue(try_backup())
+
+    def test_l12_independent_reader_never_sees_partial_record(self):
+        from concurrent.futures import ThreadPoolExecutor
+        service = self.attendance_service
+        patient = self._l12_patient()
+        writer = service.receipt_archive.export_receipt
+        observed = []
+
+        def check(**kwargs):
+            with ThreadPoolExecutor(1) as pool:
+                observed.append(pool.submit(service.count_records).result(timeout=6))
+            return writer(**kwargs)
+
+        with patch.object(service.receipt_archive, "export_receipt", side_effect=check):
+            service.register_attendance(patient_id=patient.id, biometric_sample="teste")
+        self.assertEqual(observed, [0])
+        self.assertEqual(service.count_records(), 1)
+
+    def test_l12_disk_failure(self):
+        service = self.attendance_service
+        with patch("os.fsync", side_effect=OSError("volume indisponível")):
+            self.assertRaises(RuntimeError, service.register_attendance,
+                              patient_id=self._l12_patient().id, biometric_sample="teste")
+        self.assertFalse(list(self.exports_dir.rglob("*.brec")))
+        self.assertEqual(service.count_records(), 0)
+
+    def test_l12_removal_rollback(self):
+        patient = self._l12_patient()
+        svc = self.patient_service
+        record = self.attendance_service.register_attendance(patient_id=patient.id, biometric_sample="teste")
+        with patch.object(svc.attendance_repository, "anonymize_patient_history", side_effect=RuntimeError):
+            self.assertRaises(RuntimeError, svc.remove_patient_from_system, patient.id)
+        self.assertIn("Pessoa Teste", self.attendance_service.read_receipt(record.exported_file))
+        self.assertEqual(svc.get_patient(patient.id).full_name, "Pessoa Teste")
+
+    def test_l12_stage_collision_preserves_both(self):
+        patient = self._l12_patient()
+        svc = self.attendance_service
+        records = [svc.register_attendance(patient_id=patient.id, biometric_sample="teste") for _ in range(2)]
+        path = svc.resolve_receipt_path(records[0].exported_file)
+        pending = path.with_suffix(".brec.pending-delete")
+        pending.write_bytes(b"pendente")
+        self.assertRaises(OSError, self.patient_service.remove_patient_from_system, patient.id)
+        self.assertEqual(pending.read_bytes(), b"pendente")
+        for record in records:
+            self.assertIn("Pessoa Teste", svc.read_receipt(record.exported_file))
+
+    def test_l12_receipt_is_bound_to_record(self):
+        from dataclasses import replace
+        service = self.attendance_service
+        patient = self._l12_patient()
+        record = service.register_attendance(patient_id=patient.id, biometric_sample="teste")
+        self.assertIn("Pessoa Teste", service.read_record_receipt(record))
+        self.assertRaises(ReceiptNotFoundError, service.read_record_receipt, replace(record, id=record.id + 1))
+
+    def test_l12_rescan_requires_volume(self):
+        from scripts.check_receipts import inspect_archive
+        from app.services.attendance_receipts import AttendanceReceiptArchive
+        archive = AttendanceReceiptArchive(self.base_path / "vol-ausente")
+        self.assertRaises(OSError, inspect_archive, self.database_path, archive)
+
+    def test_l12_migration_preserves_valid_file_on_io_error(self):
+        service = self.attendance_service
+        record = service.register_attendance(patient_id=self._l12_patient().id, biometric_sample="teste")
+        path = service.resolve_receipt_path(record.exported_file)
+        original = path.read_bytes()
+        with patch("os.fsync", side_effect=OSError):
+            self.assertRaises(OSError, service.receipt_archive.normalize_stored_receipt_path, record.exported_file)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_l12_connection_lost_during_confirmation(self):
+        from app.database import DatabaseError, get_connection
+        service = self.attendance_service
+        patient = self._l12_patient()
+
+        def lost(_record_id):
+            with get_connection(self.database_path) as db:
+                db._connection.close()
+                db.execute("SELECT 1")
+
+        self.assertRaises(DatabaseError, service.register_attendance,
+                          patient_id=patient.id, biometric_sample="teste", on_recorded=lost)
+        self.assertFalse(list(self.exports_dir.rglob("*.brec")))
+        self.assertEqual(service.count_records(), 0)
+        self.assertEqual(service.register_attendance(patient_id=patient.id, biometric_sample="teste").status, "CONFIRMADO")
+
+    def test_l12_inventory_and_limits(self):
+        from scripts.check_receipts import inspect_archive
+        service = self.attendance_service
+        record = service.register_attendance(patient_id=self._l12_patient().id, biometric_sample="teste")
+        path = service.resolve_receipt_path(record.exported_file)
+        result = inspect_archive(self.database_path, service.receipt_archive)
+        self.assertEqual(result, dict(verified=1, missing=0, unreadable=0, pending=0, orphan=0))
+        path.with_suffix(".brec.pending-delete").write_bytes(b"pendente")
+        path.with_name("outro.brec").write_bytes(b"orfao")
+        path.write_bytes(bytes(262145))
+        with patch.object(service.data_protector, "decrypt_file_payload", side_effect=AssertionError):
+            self.assertRaises(ReceiptNotFoundError, service.read_receipt, record.exported_file)
+        result = inspect_archive(self.database_path, service.receipt_archive)
+        self.assertEqual(result, dict(verified=0, missing=0, unreadable=1, pending=1, orphan=1))
+        path.unlink()
+        self.assertEqual(inspect_archive(self.database_path, service.receipt_archive)["missing"], 1)
+
+    def test_l3_exclusive_receipt(self) -> None:
+        archive = self.attendance_service.receipt_archive
+        patient = self.patient_service.create_patient(full_name="Pessoa Teste", document_id="PR-123",
+                                                      birth_date="", phone="", notes="", biometric_sample="teste")
+        args = dict(record_id=111, patient=patient, check_in_at="2026-05-12T15:00:00Z", notes="",
+                    biometric_mode="mock", biometric_score=1.0)
+        path = archive.export_receipt(**args)
+        payload = path.read_bytes()
+        self.assertRaises(FileExistsError, archive.export_receipt, **args)
+        self.assertEqual(path.read_bytes(), payload)
+        args["check_in_at"] = "../invalido"
+        self.assertRaises(ValueError, archive.export_receipt, **args)
 
     def test_register_attendance_generates_receipt(self) -> None:
         """Valida que o registro de presença gera o comprovante."""
@@ -176,6 +354,74 @@ class ServiceFlowTests(unittest.TestCase):
             notes="Retorno",
         )
         self.assertEqual(record.patient_name, "Ana Luiza Santos")
+
+    def test_photo_requires_complete_jpeg_and_strips_metadata(self) -> None:
+        from tests.photo_helpers import jpeg_url
+
+        normalize = self.patient_service._normalize_photo_data
+        self.assertRaises(ValueError, normalize, "data:image/jpeg;base64,/9j/2Q==")
+        self.assertRaises(ValueError, normalize, jpeg_url(width=1025))
+        self.assertEqual(normalize(jpeg_url(comment=b"origem privada")), PHOTO_DATA_URL)
+
+    def test_photo_rejects_extra_frames_and_trailing_bytes(self) -> None:
+        import base64
+
+        prefix, encoded = PHOTO_DATA_URL.split(",")
+        raw = base64.b64decode(encoded)
+        for extra in (raw, b"extra"):
+            combined = prefix + "," + base64.b64encode(raw + extra).decode("ascii")
+            self.assertRaises(ValueError, self.patient_service._normalize_photo_data, combined)
+
+    def test_selector_is_minimal_and_patient_page_batches_procedures(self) -> None:
+        from unittest.mock import patch
+
+        from app.services import patient_repository as repository
+
+        for i in range(3):
+            self.patient_service.create_patient(
+                full_name=f"Teste {i}", document_id=f"SELETOR-{i}", birth_date="", phone="", notes="",
+                biometric_sample=f"amostra-{i}", procedure_codes=["03.04.01.036-7"], photo_data=PHOTO_DATA_URL,
+            )
+        with patch.object(repository, "get_connection", wraps=repository.get_connection) as db:
+            candidate = self.patient_service.get_attendance_candidate(2)
+            self.assertEqual(db.call_count, 1)
+            self.assertEqual(candidate.document_id, "SELETOR-1")
+            self.assertFalse(hasattr(candidate, "biometric_template"))
+            self.assertFalse(hasattr(candidate, "photo_data"))
+            db.reset_mock()
+            page, total = self.patient_service.page_patients()
+            self.assertEqual(total, 3)
+            self.assertEqual([p.procedures[0].code for p in page], ["03.04.01.036-7"] * 3)
+            self.assertLessEqual(db.call_count, 3)
+
+    def test_acceptance_scope_rechecked_under_lock(self) -> None:
+        patient = self.patient_service.create_patient(full_name="Cadastro Teste", document_id="NOVO-001",
+                                                      birth_date="", phone="", notes="", biometric_sample="teste")
+        self.assertRaises(PermissionError, self.attendance_service.register_attendance, patient_id=patient.id,
+                          biometric_sample="teste", viewer_unit_id=45)
+        self.assertRaises(PermissionError, self.patient_service.remove_patient_from_system, patient.id, viewer_unit_id=45)
+        self.assertTrue(self.patient_service.get_patient(patient.id).is_active)
+        self.assertEqual(self.attendance_service.count_records(), 0)
+
+    def test_web_patient_summary_does_not_decrypt_private_blobs(self) -> None:
+        from unittest.mock import patch
+
+        service = self.patient_service
+        service.create_patient(
+            full_name="Teste Foto", document_id="FOTO-10", birth_date="", phone="", notes="",
+            biometric_sample="amostra", photo_data=PHOTO_DATA_URL, procedure_codes=["03.04.01.036-7"],
+        )
+        service.create_patient(full_name="Teste Vazio", document_id="FOTO-11", birth_date="", phone="", notes="", biometric_sample="amostra2")
+        with patch.object(service.repository, "_decrypt_field", wraps=service.repository._decrypt_field) as decrypt:
+            page, total = service.page_patient_summaries(search="teste", limit=10)
+        self.assertEqual(total, 2)
+        self.assertEqual([p.full_name for p in page], ["Teste Foto", "Teste Vazio"])
+        self.assertEqual([(p.has_biometrics, p.has_photo) for p in page], [(True, True), (True, False)])
+        self.assertEqual(page[0].procedures[0].code, "03.04.01.036-7")
+        self.assertFalse(hasattr(page[0], "biometric_template"))
+        self.assertFalse(hasattr(page[0], "photo_data"))
+        self.assertFalse({"biometric_template", "photo_data"} & {c.args[0] for c in decrypt.call_args_list})
+        self.assertEqual(service.page_patient_summaries(viewer_unit_id=12), ([], 0))
 
     def test_patient_photo_is_saved_validated_and_preserved_on_update(self) -> None:
         """Valida foto JPEG no cadastro sem exigir recaptura em atualização."""
@@ -778,9 +1024,9 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertEqual(sheet.authorization_patient_name, "Paciente Ficha")
         self.assertEqual([row.date for row in sheet.attendance_rows], ["10/02/2026", "02/04/2026"])
         self.assertEqual([row.entry_time for row in sheet.attendance_rows], ["14:15", "08:00"])
-        self.assertTrue(sheet.attendance_rows[0].entry_digital_signature_value.isdigit())
+        self.assertTrue(sheet.attendance_rows[0].entry_record_id.isdigit())
         self.assertEqual(sheet.attendance_rows[0].exit_time, "")
-        self.assertEqual(sheet.attendance_rows[0].exit_digital_signature_value, "")
+        self.assertEqual(sheet.attendance_rows[0].exit_record_id, "")
         self.assertIn("03.04.01.036-7", sheet.attendance_rows[0].procedure)
 
     def test_frequency_sheet_pairs_entry_and_exit_records(self) -> None:
@@ -828,8 +1074,9 @@ class ServiceFlowTests(unittest.TestCase):
         self.assertEqual([row.date for row in sheet.attendance_rows], ["02/04/2026", "03/05/2026"])
         self.assertEqual([row.entry_time for row in sheet.attendance_rows], ["08:00", "09:10"])
         self.assertEqual([row.exit_time for row in sheet.attendance_rows], ["08:48", "10:00"])
-        self.assertTrue(sheet.attendance_rows[0].entry_digital_signature_value.isdigit())
-        self.assertTrue(sheet.attendance_rows[0].exit_digital_signature_value.isdigit())
+        self.assertTrue(sheet.attendance_rows[0].entry_record_id.isdigit())
+        self.assertTrue(sheet.attendance_rows[0].exit_record_id.isdigit())
+        self.assertNotEqual(sheet.attendance_rows[0].entry_record_id, sheet.attendance_rows[0].exit_record_id)
         self.assertIn("Entrada 01", sheet.attendance_rows[0].observation)
         self.assertIn("Saida 01", sheet.attendance_rows[0].observation)
 

@@ -1,83 +1,29 @@
 {% extends "layout.html" %}
-{% from "_macros.html" import page_header, page_stat, metric %}
+{% from "_macros.html" import patient_search %}
 {% block page_title %}Painel{% endblock %}
 {% block content %}
-        {{ page_header(
-            "Operação interna",
-            "Painel operacional",
-            "Acompanhe cadastro, confirmação biométrica e comprovação de atendimento em um único ambiente.",
-            aside=page_stat("Pacientes ativos", total_patients|string) ~ page_stat("Presenças", total_records|string),
-        ) }}
-        <section class="hero">
-          <article class="panel">
-            <p class="eyebrow">Visão geral</p>
-            <h2>Fluxo direto, leitura rápida e operação orientada por tarefas.</h2>
-            <p class="lead">
-              O ambiente foi reorganizado para uso interno: menos ruído visual,
-              mais hierarquia e acesso rápido aos pontos que importam durante o turno.
-            </p>
-            <div class="feature-list">
-              <div class="feature-item">
-                <strong>Cadastro centralizado</strong>
-                <span>Ficha, contato e biometria no mesmo fluxo operacional.</span>
-              </div>
-              <div class="feature-item">
-                <strong>Confirmação imediata</strong>
-                <span>Registre presença e consulte o comprovante sem trocar de tela.</span>
-              </div>
-              <div class="feature-item">
-                <strong>Controle interno</strong>
-                <span>RBAC, auditoria e proteção de dados aplicados ao uso diário.</span>
-              </div>
-            </div>
-          </article>
-          <aside class="panel hero-box">
-            <div class="panel-head">
-              <div>
-                <p class="eyebrow">Rotina recomendada</p>
-                <h2>Sequencia do turno</h2>
-              </div>
-            </div>
-            <div class="step-list">
-              <div class="step-item"><strong>1</strong><span>Cadastrar ou revisar o paciente em <code>/patients/new</code>.</span></div>
-              <div class="step-item"><strong>2</strong><span>Confirmar a presença e validar a biometria em <code>/attendance</code>.</span></div>
-              <div class="step-item"><strong>3</strong><span>Consultar histórico e comprovantes em <code>/records</code>.</span></div>
-            </div>
-          </aside>
-        </section>
-        <section class="metrics">
-          {{ metric("Pacientes", total_patients|string, "cadastros ativos") }}
-          {{ metric("Biometrias", active_biometrics|string, "templates prontos") }}
-          {{ metric("Presenças", total_records|string, "registros confirmados") }}
-        </section>
-        <section class="panel-grid">
-          <article class="panel">
-            <div class="panel-head">
-              <div>
-                <p class="eyebrow">Últimos registros</p>
-                <h2>Movimento recente</h2>
-              </div>
-            </div>
-            {% for record in recent_records %}
-            <div class="mini-card">
-              <strong>{{ record.patient_name }}</strong>
-              <span>{{ record.check_in_at_label }} · {{ record.status }}</span>
-              <a href="/receipts/{{ record.id }}.txt">Abrir comprovante</a>
-            </div>
-            {% else %}<p class="muted">Nenhum atendimento confirmado ate agora.</p>{% endfor %}
-          </article>
-          <article class="panel accent">
-            <div class="panel-head">
-              <div>
-                <p class="eyebrow">Controles técnicos</p>
-                <h2>Pontos de consulta rápida</h2>
-              </div>
-            </div>
-            <div class="keyline-list">
-              <div><strong>Saúde do serviço</strong><span><code>GET /health</code></span></div>
-              {% if can_api_read %}<div><strong>Pacientes</strong><span><code>GET /api/patients</code></span></div><div><strong>Registros</strong><span><code>GET /api/records</code></span></div>{% else %}<div><strong>APIs internas</strong><span>Acesso restrito a perfis administrativos.</span></div>{% endif %}
-              <div><strong>Comprovantes</strong><span><code>GET /receipts/&lt;id&gt;.txt</code></span></div>
-            </div>
-          </article>
-        </section>
+<section class="lookup-panel panel">
+  <p class="eyebrow">{{ "Recepção" if can_attendance_create else "Consulta" }}</p>
+  <h1>{{ "Iniciar atendimento" if can_attendance_create else "Consultar pacientes" }}</h1>
+  <p class="lead">{% if can_attendance_create %}Encontre o paciente para registrar a presença ou consultar a ficha.{% else %}Localize o histórico de um paciente ou confira os registros recentes.{% endif %}</p>
+  {{ patient_search(auth_session.session.csrf_token, can_create=can_patients_edit) }}
+</section>
+<section class="panel recent">
+  <div class="header-row">
+    <h2>Movimento recente</h2>
+    <a href="/records">Ver todos os registros <span aria-hidden="true">→</span></a>
+  </div>
+  {% if recent_records %}
+  <ul class="activity">
+    {% for record in recent_records %}
+    <li>
+      <span class="check" aria-hidden="true">✓</span>
+      <strong>{{ record.patient_name }}</strong>
+      <span class="activity-time">{{ record.check_in_at_label }}</span>
+      <a href="/records?record={{ record.id }}">Ver registro <span aria-hidden="true">→</span></a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="muted">As presenças confirmadas aparecerão aqui.</p>{% endif %}
+</section>
 {% endblock %}

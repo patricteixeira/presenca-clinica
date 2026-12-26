@@ -349,8 +349,8 @@ vazio. Falhar no boot é melhor que um `TypeError` no meio de um cadastro de pac
 
 ### 6.5 Em produção, o mock é recusado
 
-Sem `APP_BIOMETRIC_PROVIDER`, `APP_ENV=production` **não sobe** — a menos que
-`APP_ALLOW_MOCK_BIOMETRICS=true` declare a aceitação consciente.
+Sem `APP_BIOMETRIC_PROVIDER`, `APP_ENV=production` **não sobe**. O servidor
+web exige `APP_ALLOW_MOCK_BIOMETRICS=false` nesse ambiente.
 
 ### 6.6 Dois sinais opcionais que valem exigir do fornecedor
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -124,10 +123,7 @@ def _demo_patient_payload(index: int, full_name: str) -> dict[str, str | tuple[s
 
 def seed_demo_patients() -> tuple[int, int]:
     # O guard vem ANTES de qualquer serviço: nada toca o banco se ele recusar.
-    ensure_demo_seed_allowed(
-        app_env=APP_ENV,
-        allow_flag=os.getenv("APP_ALLOW_DEMO_SEED", ""),
-    )
+    ensure_demo_seed_allowed(app_env=APP_ENV)
     service = PatientService(initialize_runtime=True)
     created = 0
     skipped = 0

@@ -1,11 +1,11 @@
 """Envelope autenticado de software para ambientes sem DPAPI disponível.
 
 Versão 1 (soft:v1) — legado: XOR-keystream HMAC-SHA256 + tag HMAC-SHA256 separada.
-  - Defensável cripto mas não é cifra padrão; mantida apenas para decifrar blobs antigos.
+  - Leitura limitada a ambientes de migração fora da produção.
 
 Versão 2 (soft:v2) — atual: AES-256-GCM com AAD de contexto.
   - Todas as novas proteções usam v2.
-  - Blobs v1 existentes continuam decifráveis (upgrade transparente na próxima proteção).
+  - Migrar os dados anteriores em ambiente isolado antes de entrar em produção.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import hmac
 import os
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from app.config import APP_ENV
 
 # Marcadores de versão no início de cada blob cifrado.
 _MARKER_V1 = b"soft:v1\n"
@@ -80,7 +82,7 @@ def unprotect_with_software_envelope(
             context_label=context_label,
             secret_key=secret_key,
         )
-    if payload.startswith(_MARKER_V1):
+    if payload.startswith(_MARKER_V1) and APP_ENV != "production":
         return _unprotect_v1(
             payload,
             purpose=purpose,

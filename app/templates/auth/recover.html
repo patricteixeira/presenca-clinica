@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% block page_title %}Recuperar senha{% endblock %}
+{% block content %}
+<section class="auth-grid">
+  <article class="panel">
+    <h1>Recuperar senha</h1>
+    <p>Após a conferência presencial, você tem 15 minutos. Use o aplicativo autenticador e um código de reserva ainda disponível.</p>
+    <form class="stack" method="post" action="/recover">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Usuário<input required name="username" autocomplete="username"></label>
+      <label>Código do autenticador<input required name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}"></label>
+      <label>Código de reserva<input required name="backup_code" autocomplete="off" type="password"></label>
+      <label>Nova senha<input required name="new_password" autocomplete="new-password" type="password"></label>
+      <button type="submit">Redefinir senha e encerrar sessões</button>
+      <a href="/login">Voltar ao login</a>
+    </form>
+  </article>
+</section>
+{% endblock %}

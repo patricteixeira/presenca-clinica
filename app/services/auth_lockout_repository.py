@@ -42,19 +42,19 @@ class AuthLockoutRepository:
 
     def register_failed_login(self, username: str, source: str = "") -> str:
         """Registra falha de login."""
-        return self._register_failed_attempt("login", username, source)
+        return self.register_failure("login", username, source)
 
     def register_failed_reauth(self, username: str, source: str = "") -> str:
         """Registra falha de reautenticação."""
-        return self._register_failed_attempt("reauth", username, source)
+        return self.register_failure("reauth", username, source)
 
     def clear_login_throttles(self, *, username: str = "", source: str = "") -> None:
         """Limpa os controles de limitação de login."""
-        self._clear_throttles("login", username=username, source=source)
+        self.clear_failures("login", username=username, source=source)
 
     def clear_reauth_throttles(self, *, username: str = "", source: str = "") -> None:
         """Limpa os controles de limitação da reautenticação."""
-        self._clear_throttles("reauth", username=username, source=source)
+        self.clear_failures("reauth", username=username, source=source)
 
     def cleanup_login_throttles(self) -> None:
         """Limpa controles temporários ou expirados de limitação de login."""
@@ -62,11 +62,11 @@ class AuthLockoutRepository:
 
     def get_locked_until(self, username: str, source: str = "") -> str:
         """Obtém o instante de desbloqueio."""
-        return self._get_locked_until("login", username, source)
+        return self.locked_until("login", username, source)
 
     def get_reauth_locked_until(self, username: str, source: str = "") -> str:
         """Obtém o instante de desbloqueio da reautenticação."""
-        return self._get_locked_until("reauth", username, source)
+        return self.locked_until("reauth", username, source)
 
     def retry_after_seconds(self, locked_until: str) -> int:
         """Calcula quantos segundos faltam para o bloqueio expirar."""
@@ -75,12 +75,12 @@ class AuthLockoutRepository:
         remaining = int((_parse_timestamp(locked_until) - _now_utc()).total_seconds())
         return max(0, remaining)
 
-    def _register_failed_attempt(self, flow: str, username: str, source: str = "") -> str:
+    def register_failure(self, flow: str, username: str, source: str = "") -> str:
         """Registra uma tentativa com falha."""
         now = _now_utc()
         now_text = _as_timestamp(now)
         locked_until_values: list[str] = []
-        with get_connection(database_path=self.database_path) as connection:
+        with get_connection(database_path=self.database_path, write_lock=True) as connection:
             for scope_type, scope_key, failure_limit in self._iter_scopes(flow, username, source):
                 row = connection.execute(
                     """
@@ -133,7 +133,7 @@ class AuthLockoutRepository:
                 )
         return max(locked_until_values, default="")
 
-    def _clear_throttles(self, flow: str, *, username: str = "", source: str = "") -> None:
+    def clear_failures(self, flow: str, *, username: str = "", source: str = "") -> None:
         """Limpa os controles de limitação."""
         scopes = list(self._iter_scopes(flow, username, source))
         if not scopes:
@@ -168,7 +168,7 @@ class AuthLockoutRepository:
                 (now_text, now_text, stale_before),
             )
 
-    def _get_locked_until(self, flow: str, username: str, source: str = "") -> str:
+    def locked_until(self, flow: str, username: str, source: str = "") -> str:
         """Obtém o instante de bloqueio."""
         locked_until_values: list[str] = []
         with get_connection(database_path=self.database_path) as connection:
@@ -199,6 +199,8 @@ class AuthLockoutRepository:
         scopes: list[tuple[str, str, int]] = []
         clean_username = username.strip().lower()
         source_hash = self._hash_source(source)
+        if clean_username:
+            scopes.append((f"{flow}_identity", self._hash_source(clean_username), self.login_failure_limit_username))
         if clean_username and source_hash:
             username_source = self._hash_source(f"{clean_username}|{source_hash}")
             scopes.append(

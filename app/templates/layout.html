@@ -6,8 +6,13 @@
     <title>{% block page_title %}{% endblock %} | {{ APP_TITLE }}</title>
     <link rel="icon" href="{{ BRAND_LOGO_ROUTE }}" type="image/svg+xml">
     <link rel="stylesheet" href="{{ APP_STYLES_ROUTE }}">
+  {% if g.auth_session %}
+      <script nonce="{{ g.csp_nonce }}" defer src="/static/session-cleanup.js" data-idle="{{ SESSION_IDLE_MINUTES }}" data-expiry="{{ g.auth_session.session.expires_at }}"></script>
+    {% endif %}
+    <script nonce="{{ g.csp_nonce }}" defer src="/static/browser-check.js"></script>
   </head>
   <body>
+    <noscript>Ative JavaScript para usar os recursos de segurança desta aplicação.</noscript>
     <div class="shell">
       <header class="topbar">
         <div class="brand" aria-label="{{ APP_TITLE }}">
@@ -20,25 +25,22 @@
           </div>
         </div>
         <div class="topbar-right">
-          <nav class="nav">
-            {% if auth_session %}
-              <a class="{{ 'active' if active_path == '/' else '' }}" href="/">Painel</a>
-              {% if can_patients_edit %}<a class="{{ 'active' if active_path == '/patients/new' else '' }}" href="/patients/new">Cadastrar paciente</a>{% endif %}
-              {% if can_patients_view %}<a class="{{ 'active' if active_path == '/patients' else '' }}" href="/patients">Pacientes</a>{% endif %}
-              {% if can_attendance_create %}<a class="{{ 'active' if active_path == '/attendance' else '' }}" href="/attendance">Presença</a>{% endif %}
-              {% if can_records_view %}<a class="{{ 'active' if active_path == '/records' else '' }}" href="/records">Registros</a>{% endif %}
-              {% if can_users_manage %}<a class="{{ 'active' if active_path == '/users' else '' }}" href="/users">Usuários</a>{% endif %}
-              {% if can_audit_view %}<a class="{{ 'active' if active_path == '/audit' else '' }}" href="/audit">Auditoria</a>{% endif %}
-            {% else %}
-              <a class="{{ 'active' if active_path == '/login' else '' }}" href="/login">Entrar</a>
-              <a class="{{ 'active' if active_path == '/setup' else '' }}" href="/setup">Configurar</a>
-            {% endif %}
-          </nav>
           {% if auth_session %}
+            <nav class="nav" aria-label="Navegação principal">
+              {% for path, name, visible in [
+                ("/", "Painel", true),
+                ("/patients", "Pacientes", can_patients_view),
+                ("/attendance", "Presença", can_attendance_create),
+                ("/records", "Registros", can_records_view),
+                ("/users", "Usuários", can_users_manage),
+                ("/audit", "Auditoria", can_audit_view)
+              ] if visible %}
+              <a{% if active_path == path or (path == "/patients" and active_path == "/patients/new") %} class="active" aria-current="page"{% endif %} href="{{ path }}">{{ name }}</a>
+              {% endfor %}
+            </nav>
             <div class="auth-box">
               <div class="auth-copy">
-                <span class="muted">Sessão ativa</span>
-                <strong>{{ auth_session.user.username }}</strong>
+                <a href="/account" title="Minha conta e senha"><strong>{{ auth_session.user.username }}</strong></a>
               </div>
               <span class="role-badge">{{ role_label }}</span>
               <form method="post" action="/logout" class="logout-form">
@@ -49,13 +51,14 @@
           {% endif %}
         </div>
       </header>
+      {% if security_notice %}<div class="banner" role="status">{{ security_notice }}</div>{% endif %}
       {% if flash_message %}
-        <div class="banner success">{{ flash_message }}</div>
+        <div class="banner success" role="status">{{ flash_message }}</div>
       {% endif %}
       {% if error_message %}
-        <div class="banner error">{{ error_message }}</div>
+        <div class="banner error" role="alert">{{ error_message }}</div>
       {% endif %}
-      {% block content %}{% endblock %}
+      <main>{% block content %}{% endblock %}</main>
     </div>
   </body>
 </html>
