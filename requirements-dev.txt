@@ -7,7 +7,7 @@
 #   python -m pyright --pythonplatform Linux app
 #   python -m pyright --pythonplatform Windows app
 #   python -m compileall app tests
-flake8==7.3.0
+flake8==7.5.0
 pyright==1.1.409
 pytest==9.1.1
 pip-audit==2.10.1
