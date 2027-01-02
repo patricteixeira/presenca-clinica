@@ -21,7 +21,7 @@
 # -----------------------------------------------------------------------------
 # Stage 1 — builder: compila/instala as dependências em um venv.
 # -----------------------------------------------------------------------------
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -42,7 +42,7 @@ RUN python -m pip --isolated install --index-url https://pypi.org/simple --only-
 # -----------------------------------------------------------------------------
 # Stage 2 — runtime: imagem final, sem toolchain de build, rodando como não-root.
 # -----------------------------------------------------------------------------
-FROM python:3.14-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
